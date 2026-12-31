@@ -473,6 +473,11 @@ impl Setup {
                     self.store();
                 }
             });
+            row(ui, "Messages in the tray", "A private message in the osu! chat shows a card on the screen, but not over a map that you play. A click opens the chat.", |ui| {
+                if seg(ui, &mut self.cfg.pings, &[(true, "Notify"), (false, "Off")]) {
+                    self.store();
+                }
+            });
             row(ui, "First setup", "", |ui| {
                 if ui.button("Run again").clicked() {
                     self.again = true;

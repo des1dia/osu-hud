@@ -55,6 +55,25 @@ async fn main() {
     let ms = |n| sleep(Duration::from_millis(n));
     ev(E::Window { id: 7, event: WindowEvent::Added { width: 1600, height: 900 } });
     ev(E::Surface { id: 1, event: SurfaceEvent::Added { width: 1600, height: 900, info } });
+    // Own steps instead of the usual ones: "wait 100", "key 16 1", "move 10 20", "leave 10 20", "down 10 20", "up 10 20", "wheel 10 20 -120", "snap name".
+    if let Ok(steps) = fs::read_to_string(format!("{dir}\\steps.txt")) {
+        for l in steps.lines() {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let n = |i: usize| w.get(i).and_then(|x| x.parse::<i32>().ok()).unwrap_or(0);
+            match w.first().copied().unwrap_or("") {
+                "wait" => ms(n(1) as u64).await,
+                "key" => ev(key(n(1) as u8, n(2) != 0)),
+                "move" => ev(cur(n(1), n(2), CursorEvent::Move)),
+                "leave" => ev(cur(n(1), n(2), CursorEvent::Leave)),
+                "down" => ev(cur(n(1), n(2), btn(true))),
+                "up" => ev(cur(n(1), n(2), btn(false))),
+                "wheel" => ev(cur(n(1), n(2), CursorEvent::Scroll { axis: ScrollAxis::Y, delta: n(3) as i16 })),
+                "snap" => snap(w[1]),
+                _ => {}
+            }
+        }
+        return;
+    }
     ms(11000).await; snap("a_select");
     for (c, on) in [(16, true), (9, true), (9, true), (9, true), (9, false), (16, false)] { ev(key(c, on)); }
     ms(9000).await; snap("b_menu");

@@ -19,15 +19,25 @@ pub enum Style {
     Reading,
 }
 impl Style {
-    pub const ALL: [Style; 7] = [Style::Jumps, Style::Streams, Style::Tapping, Style::Alt, Style::Tech, Style::Precision, Style::Reading];
+    pub const ALL: [Style; 7] = [Style::Jumps, Style::Tapping, Style::Streams, Style::Alt, Style::Tech, Style::Precision, Style::Reading];
     pub fn name(self) -> &'static str {
-        ["Jumps (aim)", "Streams", "Tapping, bursts", "Alternating", "Tech", "Precision", "Reading"][self as usize]
+        ["Aim", "Streams", "Speed", "Alt", "Tech", "Precision", "Reading"][self as usize]
     }
     fn tag(self) -> &'static str {
         ["skillset/jumps", "skillset/streams", "streams/bursts", "skillset/alt", "skillset/tech", "skillset/precision", "skillset/reading"][self as usize]
     }
     fn bit(self) -> u8 {
         1 << self as u8
+    }
+    pub fn flip(self, all: &mut u8) {
+        *all ^= self.bit();
+    }
+    pub fn within(self, all: u8) -> bool {
+        all & self.bit() != 0
+    }
+    /// "Streams, Tech".
+    pub fn names(all: u8) -> String {
+        Self::ALL.iter().filter(|s| s.within(all)).map(|s| s.name()).collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -86,7 +96,8 @@ pub struct Find {
     nums: Vec<(Num, Op, f32)>,
     texts: Vec<(Txt, String)>,
     pub genre: Option<u8>,
-    pub style: Option<Style>,
+    /// Bits of `Style`: a map must have all of them.
+    pub styles: u8,
 }
 fn seconds(s: &str) -> Option<f32> {
     if let Some((m, s)) = s.split_once(':') {
@@ -116,8 +127,8 @@ fn split(q: &str) -> Vec<String> {
     out
 }
 impl Find {
-    pub fn parse(q: &str, genre: Option<u8>, style: Option<Style>) -> Self {
-        let mut f = Find { genre, style, ..Default::default() };
+    pub fn parse(q: &str, genre: Option<u8>, styles: u8) -> Self {
+        let mut f = Find { genre, styles, ..Default::default() };
         for w in split(&q.to_lowercase()) {
             if !f.rule(&w) {
                 f.words.push(w);
@@ -175,6 +186,10 @@ impl Find {
     pub fn names(&self) -> bool {
         !self.texts.is_empty()
     }
+    /// Only conditions, no words: there is nothing to be "relevant" to.
+    pub fn bare(&self) -> bool {
+        self.words.is_empty() && self.texts.is_empty()
+    }
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -211,7 +226,7 @@ impl Find {
                 Op::Ge => x >= v - 1e-3,
             }
         }) && self.texts.iter().all(|(k, v)| *k != Txt::Diff || r.version.to_lowercase().contains(v.as_str()))
-            && self.style.is_none_or(|s| styles.is_some_and(|m| m.of(r) & s.bit() != 0))
+            && (self.styles == 0 || styles.is_some_and(|m| m.of(r) & self.styles == self.styles))
     }
     pub fn hits<'a>(&self, d: &Doc, rows: impl Iterator<Item = Row<'a>>, styles: Option<&Styles>) -> Vec<usize> {
         if !self.set(d) {
@@ -222,7 +237,7 @@ impl Find {
     /// The same query for the website, which understands these conditions itself.
     pub fn url(&self, q: &str, extra: &str) -> String {
         let mut t = format!("{} {extra}", q.trim());
-        if let Some(s) = self.style {
+        for s in Style::ALL.into_iter().filter(|s| s.within(self.styles)) {
             t += &format!(" tag=\"{}\"", s.tag());
         }
         let mut u = format!("m=0&q={}", crate::api::encode(t.trim()));
@@ -243,10 +258,13 @@ pub fn genres(ui: &mut egui::Ui, v: &mut Option<u8>) {
         ui.selectable_value(v, Some(g), n);
     }
 }
-pub fn styles(ui: &mut egui::Ui, v: &mut Option<Style>) {
-    ui.selectable_value(v, None, "Any style");
+/// Several can be on: the list stays open.
+pub fn styles(ui: &mut egui::Ui, v: &mut u8) {
     for s in Style::ALL {
-        ui.selectable_value(v, Some(s), s.name());
+        let mut on = s.within(*v);
+        if ui.checkbox(&mut on, s.name()).changed() {
+            s.flip(v);
+        }
     }
 }
 
@@ -463,7 +481,7 @@ mod tests {
     }
     fn hit(q: &str, g: Option<u8>) -> usize {
         let rows = [Row { stars: 5.2, ar: 9.2, bpm: 174., length: 95, version: "Insane", ..Default::default() }, Row { stars: 6.4, ar: 9.6, bpm: 174., length: 95, version: "Extra", ..Default::default() }];
-        Find::parse(q, g, None).hits(&doc(), rows.into_iter(), None).len()
+        Find::parse(q, g, 0).hits(&doc(), rows.into_iter(), None).len()
     }
     #[test]
     fn like_the_website() {
@@ -477,8 +495,11 @@ mod tests {
         assert_eq!(hit("", Some(10)), 2);
         assert_eq!(hit("", Some(4)), 0);
         assert_eq!(hit("bpm>", None), 0, "half a condition is just a word");
-        let u = Find::parse("bpm>180", Some(3), Some(Style::Streams)).url("bpm>180", "stars>=5");
+        let u = Find::parse("bpm>180", Some(3), Style::Streams.bit()).url("bpm>180", "stars>=5");
         assert_eq!(u, "m=0&q=bpm%3E180%20stars%3E%3D5%20tag%3D%22skillset%2Fstreams%22&g=3");
+        assert!(Find::parse("", None, Style::Streams.bit() | Style::Tech.bit()).url("", "").ends_with("q=tag%3D%22skillset%2Fstreams%22%20tag%3D%22skillset%2Ftech%22"));
+        let both = |styles| Find::parse("", None, styles).hits(&doc(), std::iter::once(Row { stars: 6., cs: 5.5, circles: 100, sliders: 200, length: 100, bpm: 180., ar: 9., ..Default::default() }), Some(&Styles::default())).len();
+        assert_eq!((both(Style::Tech.bit()), both(Style::Precision.bit()), both(Style::Tech.bit() | Style::Precision.bit()), both(Style::Tech.bit() | Style::Streams.bit())), (1, 1, 1, 0));
     }
     #[test]
     fn styles() {

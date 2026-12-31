@@ -73,7 +73,7 @@ fn osu_db() {
         let d = parse_osu(&db(&[1, 2], v)).unwrap();
         assert!(d.supporter && d.player == "Tester" && d.maps.len() == 2);
         let m = &d.maps[1];
-        assert_eq!((m.id, m.set, m.bpm, m.length, &*m.title, m.stars, m.last), (2, 20, 180., 240, "Песня 2", [5., 0., 7.], 1_500_000_002));
+        assert_eq!((m.id, m.set, m.bpm, m.length, &*m.title, m.stars, m.last), (2, 20, 180., 240, "Песня 2", [5., 0., 7., 7. * 1.07], 1_500_000_002));
     }
     let b = db(&[1], 20250115);
     for n in 0..b.len() - 4 {
@@ -136,12 +136,20 @@ fn analysis() {
 #[test]
 fn plans() {
     let a = analyze(&tops()).unwrap();
-    let mut q = Query { goal: Goal::Weak, class: Some(Class::DT), pool: Pool::All, round: 0, shift: None, focus: None };
+    let mut q = Query { goal: Goal::Weak, pool: Pool::All, round: 0, want: Want::with(Some(HD | DT)) };
     let mut p = plan(&a, None, &q);
-    assert_eq!(p.focus, Some(Speed));
-    assert_eq!(search_text(&p), "stars>=3.03 stars<=3.52 bpm>=113");
-    (p.focus, p.class) = (Some(Stamina), Class::NM);
-    assert!(search_text(&p).ends_with("length>=110"));
+    assert_eq!(p.focus.names(), "Speed");
+    assert_eq!(search_text(&p, p.focus), "stars>=3.03 stars<=3.52 bpm>=113");
+    p.mods = 0;
+    assert!(search_text(&p, Some(Stamina).into()).ends_with("length>=110"));
+    q.want.skills.flip(Aim);
+    q.want.skills.flip(Stamina);
+    q.want.set(Field::Stars, Some((5., 6.)));
+    q.want.set(Field::Length, Some((0., 300.)));
+    let p2 = plan(&a, None, &q);
+    assert_eq!((p2.focus.names().as_str(), p2.lo, p2.hi), ("Aim + Stamina", 5., 6.));
+    assert_eq!(search_text(&p2, p2.focus), "stars>=3.52 stars<=4.23 length<=450", "own length instead of the usual one for stamina");
+    q.want = Want::default();
     q.goal = Goal::Warm;
     assert_eq!(plan(&a, None, &q).max_len, Some(180.));
 }

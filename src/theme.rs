@@ -172,11 +172,15 @@ fn style(ctx: &Context) {
         w.corner_radius = CornerRadius::same(5);
         w.expansion = 0.;
     }
+    // Scroll bars and small marks take these colors.
+    v.widgets.hovered.fg_stroke.color = c::accent();
+    v.widgets.active.fg_stroke.color = c::accent_hi();
     ctx.all_styles_mut(|s| {
         s.visuals = v.clone();
         s.spacing.item_spacing = egui::vec2(8., 5.);
         s.spacing.button_padding = egui::vec2(11., 5.);
-        s.spacing.scroll = egui::style::ScrollStyle::thin();
+        // The bar must stand out before the mouse is over it.
+        s.spacing.scroll = egui::style::ScrollStyle { foreground_color: true, bar_width: 12., floating_width: 7., floating_allocated_width: 13., handle_min_length: 44., dormant_handle_opacity: 0.45, active_handle_opacity: 0.6, interact_handle_opacity: 1., interact_background_opacity: 1., ..egui::style::ScrollStyle::thin() };
         s.interaction.selectable_labels = false;
         for (k, z) in [(TextStyle::Body, 14.), (TextStyle::Button, 14.), (TextStyle::Small, 12.5)] {
             s.text_styles.insert(k, FontId::proportional(z));

@@ -10,7 +10,8 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. pp cou
 
 - pp counter during a play, and pp for 95–100% before it
 - Strong and weak skills, lost pp and plays worth a retry
-- Map picks for one goal: training, weak spots, farm, warm-up or challenge
+- Map picks for one goal: training, weak spots, farm, warm-up or challenge. Filters: skills, mods, stars, length, BPM, AR, OD, CS
+- Labels on every map: what it trains and why it was picked
 - Map pools without osu! collections. Ctrl + PageDown and Ctrl + PageUp switch maps in song select
 - Your form today, session stats and mistakes right after a play, multiplayer too
 - Panels you can move, resize and pin. Text size and background are set for each panel
@@ -24,7 +25,7 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. pp cou
 
 **Send a replay to a friend** in two clicks, right after a play. They get a code in the osu! chat, and their HUD turns it into a Download button.
 
-Also: autoplay of any map before you play it, mistakes that repeat in many replays, a music player with your maps, friends and chat, 6 backgrounds and any accent color.
+Also: autoplay of any map before you play it, mistakes that repeat in many replays, a music player with your maps, friends and chat with notifications, 6 backgrounds and any accent color.
 
 *The screenshots show made-up maps and players.*
 
@@ -43,7 +44,7 @@ While you play, the launcher waits in the tray. Trainer and Watch autoplay from 
 ## Good to know
 
 - osu! has not approved this program. **Fullscreen** mode attaches to the game, like the Steam overlay does, so the risk is yours. **Borderless or windowed** mode is a separate transparent window.
-- The HUD reads the memory of osu! and never changes it.
+- The HUD reads the memory of osu! and never changes it. While the overlay is open, it also reads the mouse wheel from Windows, for mice whose wheel the game does not pass on.
 - To open a map, the HUD types its number into the song select search. It never types during a play. You can turn this off in Settings.
 - Windows may show a SmartScreen warning, because the program has no paid code-signing certificate.
 - Replays you send go to your friend through a public relay ([iroh](https://github.com/n0-computer/iroh)), encrypted. Your friend does not see your IP address, the relay does. Without sharing, the HUD talks only to osu! and GitHub.
@@ -63,7 +64,4 @@ See [BUILD.md](BUILD.md). Changes by version: [CHANGELOG.md](CHANGELOG.md).
 
 Thanks to [asdf-overlay](https://github.com/storycraft/asdf-overlay), [rosu-pp](https://github.com/MaxOhn/rosu-pp) and [egui](https://github.com/emilk/egui). [danser-go](https://github.com/Wieku/danser-go), [osu!lazer](https://github.com/ppy/osu), [tosu](https://github.com/tosuapp/tosu) and rosu-memory-lib helped to understand how the game works.
 
-## Big shoutout to oaoaoaooaooao for playtesting early versions of this application.
-
 Not affiliated with ppy Pty Ltd.
-

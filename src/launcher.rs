@@ -14,7 +14,8 @@ use crate::{
     player::{Player, Prefs, Song},
     setup::{Local, LocalSet, Rep, Setup},
     theme::{self, *},
-    social::Social,
+    notice::{self, Notice},
+    social::{Ping, Room, Social},
     trends::{Tour, Trends},
     ui::{clock, cut, spaced},
     view::{self, Icon, View, icon},
@@ -238,7 +239,8 @@ struct App {
     /// The trainer or practice is making a map: Ok — what to say, or a file to watch.
     making: Option<mpsc::Receiver<anyhow::Result<Made>>>,
     after: Open,
-    pick: (Option<u8>, Option<Style>),
+    /// Genre and play styles.
+    pick: (Option<u8>, u8),
     styles: Styles,
     styled: usize,
     ask: (String, Instant, bool),
@@ -266,6 +268,8 @@ struct App {
     /// The window about a new version is open. True: do not show it again.
     news: Option<bool>,
     told: String,
+    /// Whose message the last notification showed.
+    pinged: Option<(Room, String)>,
     /// A replay on its way to a friend.
     send: Option<crate::send::Picker>,
 }
@@ -329,7 +333,7 @@ pub fn run(mut open: Open) -> anyhow::Result<()> {
         player.mode(prefs.shuffle, prefs.repeat);
         audio.volume(Slot::Player, prefs.player, 0.);
         audio.volume(Slot::Preview, prefs.player, 0.);
-        let mut a = App { audio, player, prefs, songs: Default::default(), find: String::new(), scroll: true, info: None, view: None, opening: None, resume: false, rfind: String::new(), year: None, preview: None, set: Setup::new(&cc.egui_ctx), page: Page::Home, images: Images::new(Arc::new(move || c.request_repaint())), pool: vec![], hot: vec![], found: None, old: Old { key: (1, fastrand::u64(..)), asked: None, busy: false, note: None, web: vec![] }, net: mpsc::channel(), busy: false, net_error: None, range: (0., MAX_STAR), star: Stars::default(), cats: [Cat::Browse; 2], shelf: HashMap::new(), own: Own::All, social: Social::new(), genres: (0, None), genre: None, auto: None, text: String::new(), rev: 0, lists: Default::default(), filters: false, mistakes: false, making: None, after: Open::Nothing, pick: (None, None), styles: Styles::load(), styled: 0, ask: (String::new(), Instant::now(), true), cursor: None, jumper: { let c = cc.egui_ctx.clone(); Jumper::new(move || c.request_repaint()) }, slide: None, fit: comfort(), waiting: HashSet::new(), toast: None, playing: false, checked: None, trends: Trends::new(), tour: None, at: None, filming: false, wizard: new.then_some(0), update_error: None, calls: mpsc::channel(), hidden: false, leaving: false, asking: None, news: None, told: String::new(), send: None };
+        let mut a = App { audio, player, prefs, songs: Default::default(), find: String::new(), scroll: true, info: None, view: None, opening: None, resume: false, rfind: String::new(), year: None, preview: None, set: Setup::new(&cc.egui_ctx), page: Page::Home, images: Images::new(Arc::new(move || c.request_repaint())), pool: vec![], hot: vec![], found: None, old: Old { key: (1, fastrand::u64(..)), asked: None, busy: false, note: None, web: vec![] }, net: mpsc::channel(), busy: false, net_error: None, range: (0., MAX_STAR), star: Stars::default(), cats: [Cat::Browse; 2], shelf: HashMap::new(), own: Own::All, social: Social::new(), genres: (0, None), genre: None, auto: None, text: String::new(), rev: 0, lists: Default::default(), filters: false, mistakes: false, making: None, after: Open::Nothing, pick: (None, 0), styles: Styles::load(), styled: 0, ask: (String::new(), Instant::now(), true), cursor: None, jumper: { let c = cc.egui_ctx.clone(); Jumper::new(move || c.request_repaint()) }, slide: None, fit: comfort(), waiting: HashSet::new(), toast: None, playing: false, checked: None, trends: Trends::new(), tour: None, at: None, filming: false, wizard: new.then_some(0), update_error: None, calls: mpsc::channel(), hidden: false, leaving: false, asking: None, news: None, told: String::new(), pinged: None, send: None };
         let (tx, c) = (a.calls.0.clone(), cc.egui_ctx.clone());
         crate::share::serve();
         win::listen(Box::new(move |call| {
@@ -414,7 +418,7 @@ impl App {
         });
     }
     fn wish(&self) -> Option<String> {
-        if self.own == Own::Installed || self.cats[0] == Cat::Old || self.set.auth.refresh.is_empty() || (self.text.trim().is_empty() && self.pick == (None, None)) {
+        if self.own == Own::Installed || self.cats[0] == Cat::Old || self.set.auth.refresh.is_empty() || (self.text.trim().is_empty() && self.pick == (None, 0)) {
             return None;
         }
         let cat = self.cats[0];
@@ -1417,15 +1421,20 @@ impl App {
         self.close_view();
         self.stop_preview();
         self.social.poll(ctx, &self.set.auth, false);
+        // Nobody looks at the open chat any more: its messages must not count as read.
+        self.social.leave();
+        self.social.pings.clear();
+        self.pinged = None;
         self.images.reset();
         (self.hidden, self.asking, self.info, self.send) = (true, None, None, None);
-        if !win::tray(true, !self.set.cfg.tray_told) {
+        if !win::tray(true) {
             // There is no tray: do not lose the window.
             self.hidden = false;
             return ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
         if !std::mem::replace(&mut self.set.cfg.tray_told, true) {
             self.set.store();
+            self.notice(ctx, Notice { title: "osu! HUD is in the tray".into(), text: "Click the icon to open it. A right click closes it.".into(), ..Default::default() });
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         crate::setup::resting(true);
@@ -1436,9 +1445,36 @@ impl App {
             }
         });
     }
+    /// A card on the screen. A click on it opens the launcher.
+    fn notice(&self, ctx: &egui::Context, n: Notice) {
+        let (tx, ctx) = (self.calls.0.clone(), ctx.clone());
+        notice::show(n, move || {
+            let _ = tx.send(win::Call::Note);
+            ctx.request_repaint();
+        });
+    }
+    /// In the tray: private messages become notifications, one after another and not over a map that is being played.
+    fn ping(&mut self, ctx: &egui::Context) {
+        self.social.poll(ctx, &self.set.auth, false);
+        if !self.set.cfg.pings {
+            self.social.pings.clear();
+        }
+        if self.social.pings.is_empty() {
+            return;
+        }
+        if win::quiet() || notice::busy() {
+            return ctx.request_repaint_after(Duration::from_secs(2));
+        }
+        if let Some(p) = Ping::next(&mut self.social.pings) {
+            self.pinged = Some((p.room, p.name.clone()));
+            self.notice(ctx, Notice { title: p.name, text: p.text, from: "osu! chat", pic: p.pic });
+            ctx.request_repaint_after(Duration::from_secs(6));
+        }
+    }
     fn reveal(&mut self, ctx: &egui::Context) {
         if std::mem::take(&mut self.hidden) {
-            win::tray(false, false);
+            win::tray(false);
+            notice::clear();
             crate::setup::resting(false);
             self.fit = comfort();
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -1451,6 +1487,14 @@ impl App {
     fn answer(&mut self, ctx: &egui::Context, c: win::Call) {
         match c {
             win::Call::Show => self.reveal(ctx),
+            win::Call::Note => {
+                self.reveal(ctx);
+                if let Some((k, name)) = self.pinged.take() {
+                    self.close_view();
+                    (self.page, self.info, self.asking, self.send) = (Page::Friends, None, None, None);
+                    self.social.open_chat(k, &name);
+                }
+            }
             // A video would be lost: show what is going on.
             win::Call::Exit if export::busy() => (self.asking, _) = (Some(false), self.reveal(ctx)),
             win::Call::Exit => win::exit(),
@@ -1608,7 +1652,7 @@ impl App {
             ui.add_space(8.);
             ui.add(egui::TextEdit::singleline(&mut self.text).hint_text("Title, artist, tag, bpm>180…").desired_width((ui.available_width() - 420.).clamp(180., 420.)).margin(egui::Margin::symmetric(10, 6))).on_hover_text(crate::find::HELP);
             crate::ui::seg(ui, &mut self.own, &[(Own::All, "All"), (Own::Installed, "Installed"), (Own::Missing, "Not installed")]);
-            let on = self.pick != (None, None) || self.range != (0., MAX_STAR);
+            let on = self.pick != (None, 0) || self.range != (0., MAX_STAR);
             let e = ui.add(egui::Button::new(RichText::new("Filters").color(if on { c::accent() } else { c::text() })).fill(if self.filters { c::hover() } else { c::raise() }));
             if e.clicked() {
                 self.filters ^= true;
@@ -1642,9 +1686,9 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 self.star_slider(ui);
                 egui::ComboBox::from_id_salt("genre").width(112.).height(420.).selected_text(crate::find::genre_name(self.pick.0)).show_ui(ui, |ui| crate::find::genres(ui, &mut self.pick.0));
-                egui::ComboBox::from_id_salt("style").width(124.).height(420.).selected_text(self.pick.1.map_or("Any style", Style::name)).show_ui(ui, |ui| crate::find::styles(ui, &mut self.pick.1));
-                if (self.pick != (None, None) || self.range != (0., MAX_STAR)) && self.star.hold.is_none() && ui.button("Reset").clicked() {
-                    (self.star, self.range, self.pick) = (Stars::default(), (0., MAX_STAR), (None, None));
+                egui::ComboBox::from_id_salt("style").width(124.).height(420.).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).truncate().selected_text(if self.pick.1 == 0 { "Any style".into() } else { Style::names(self.pick.1) }).show_ui(ui, |ui| crate::find::styles(ui, &mut self.pick.1));
+                if (self.pick != (None, 0) || self.range != (0., MAX_STAR)) && self.star.hold.is_none() && ui.button("Reset").clicked() {
+                    (self.star, self.range, self.pick) = (Stars::default(), (0., MAX_STAR), (None, 0));
                 }
                 if !mine && ui.add_enabled(!self.busy, egui::Button::new("Reload")).on_hover_text("Ask the osu! website for new maps").clicked() {
                     self.load(ui.ctx(), true);
@@ -1673,7 +1717,7 @@ impl App {
             });
         }
         let say = |ui: &mut Ui, t: &str, c: Color32| _ = ui.label(RichText::new(t).color(c));
-        if self.pick.1.is_some() && self.styles.left() > 0 {
+        if self.pick.1 != 0 && self.styles.left() > 0 {
             say(ui, &format!("Reading the styles of your maps, {} left", spaced(self.styles.left() as i32)), c::dim());
             ui.ctx().request_repaint_after(Duration::from_millis(400));
         }
@@ -1714,8 +1758,8 @@ impl App {
         let mine = own == Own::Installed;
         let cat = self.cats[mine as usize];
         let mut h = std::hash::DefaultHasher::new();
-        let left = if self.pick.1.is_some() { self.styles.left().div_ceil(200) } else { 0 };
-        (&self.text, self.pick.0, self.pick.1.map(|s| s as u8), own as u8, cat, self.rev, left).hash(&mut h);
+        let left = if self.pick.1 != 0 { self.styles.left().div_ceil(200) } else { 0 };
+        (&self.text, self.pick.0, self.pick.1, own as u8, cat, self.rev, left).hash(&mut h);
         (self.range.0.to_bits(), self.range.1.to_bits(), self.fit.map(f32::to_bits), cats.len(), web::today() as i32).hash(&mut h);
         let key = h.finish();
         if self.lists.key == key {
@@ -2092,6 +2136,13 @@ pub fn date(unix: i64) -> String {
     format!("{d} {} {}", ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m as usize - 1], yoe + era * 400 + (m <= 2) as i64)
 }
 
+/// How the last video ended.
+fn filmed() -> Option<(String, String)> {
+    Some(match export::current()?.end.lock().clone()? {
+        Ok(f) => ("Video is ready".into(), f.file_name().unwrap_or_default().to_string_lossy().into_owned()),
+        Err(e) => ("Video".into(), e),
+    })
+}
 /// A window in the middle that asks something.
 fn window(id: &str) -> egui::Modal {
     egui::Modal::new(egui::Id::new(id)).backdrop_color(Color32::from_black_alpha(150)).frame(egui::Frame::new().fill(c::panel()).stroke(Stroke::new(1., c::line())).corner_radius(12.).inner_margin(20.))
@@ -2100,6 +2151,16 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
         while let Ok(c) = self.calls.1.try_recv() {
             self.answer(ctx, c);
+        }
+        if self.hidden {
+            if export::busy() {
+                self.filming = true;
+                ctx.request_repaint_after(Duration::from_secs(2));
+            } else if std::mem::take(&mut self.filming)
+                && let Some((title, text)) = filmed() {
+                    self.notice(ctx, Notice { title, text, ..Default::default() });
+                }
+            self.ping(ctx);
         }
         self.closing(ctx);
     }
@@ -2128,13 +2189,10 @@ impl eframe::App for App {
         }
         if export::busy() {
             self.filming = true;
-        } else if std::mem::take(&mut self.filming) && self.view.is_none() {
-            match export::current().and_then(|j| j.end.lock().clone()) {
-                Some(Ok(f)) => self.say(format!("Video is ready: {}", f.file_name().unwrap_or_default().to_string_lossy())),
-                Some(Err(e)) => self.say(format!("Video: {e}")),
-                None => {}
+        } else if std::mem::take(&mut self.filming) && self.view.is_none()
+            && let Some((a, b)) = filmed() {
+                self.say(format!("{a}: {b}"));
             }
-        }
         if let Some((map, mods)) = self.view.as_mut().and_then(|v| v.want.take()).filter(|_| self.opening.is_none()) {
             let v = self.view.as_ref().unwrap();
             self.auto = Some(AutoAsk { diffs: v.diffs.clone(), from: Some((v.part(), v.pace(), v.plays())) });

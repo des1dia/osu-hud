@@ -1,5 +1,5 @@
 //! Strong and weak sides of the player, from the best scores.
-use crate::mods::{Class, Eff, effective};
+use crate::mods::{Class, DT, Eff, HD, HR, effective};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -63,7 +63,44 @@ pub const LONG: f32 = 210.;
 pub const HIGH_AR: f32 = 10.;
 pub const LOW_AR: f32 = 8.8;
 
+/// Several skills at once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Skills(u8);
+impl Skills {
+    pub fn has(self, s: Skill) -> bool {
+        self.0 & 1 << s as u8 != 0
+    }
+    pub fn iter(self) -> impl Iterator<Item = Skill> {
+        Skill::ALL.into_iter().filter(move |s| self.has(*s))
+    }
+    pub fn len(self) -> usize {
+        self.0.count_ones() as usize
+    }
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+    pub fn flip(&mut self, s: Skill) {
+        self.0 ^= 1 << s as u8;
+        // No map has both.
+        let other = match s {
+            HighAr => LowAr,
+            LowAr => HighAr,
+            _ => return,
+        };
+        self.0 &= !(1 << other as u8);
+    }
+    /// "Aim + Speed".
+    pub fn names(self) -> String {
+        self.iter().map(Skill::name).collect::<Vec<_>>().join(" + ")
+    }
+}
+impl From<Option<Skill>> for Skills {
+    fn from(s: Option<Skill>) -> Self {
+        Self(s.map_or(0, |s| 1 << s as u8))
+    }
+}
 impl Skill {
+    pub const ALL: [Skill; 7] = [Aim, Speed, Stamina, Accuracy, Consistency, HighAr, LowAr];
     pub fn name(self) -> &'static str {
         ["Aim", "Speed", "Stamina", "High AR", "Low AR", "Accuracy", "Consistency"][self as usize]
     }
@@ -110,7 +147,8 @@ pub struct Analysis {
     pub strong: Vec<Skill>,
     pub weak: Vec<Skill>,
     pub loss: Option<(f32, f32)>,
-    pub class: Class,
+    /// The most common of HD, HR, DT and their combinations.
+    pub mods: u32,
     pub comfort: f32,
     pub comfort_by: [Option<f32>; 3],
     pub acc: f32,
@@ -174,6 +212,8 @@ pub fn analyze(top: &[Score]) -> Option<Analysis> {
         }
     }
     let class = [Class::NM, Class::HR, Class::DT].into_iter().rev().max_by_key(|c| groups[*c as usize].len()).unwrap();
+    let sets = [0, HD, HR, DT, HD | HR, HD | DT, HR | DT, HD | HR | DT];
+    let mods = sets.into_iter().rev().filter(|m| Class::of(*m) == Some(class)).max_by_key(|m| top.iter().filter(|s| Class::of(s.mods) == Some(class) && s.mods & (HD | HR | DT) == *m).count()).unwrap_or(0);
     let comfort_by = groups.map(|g| (!g.is_empty()).then(|| median(g.into_iter().take(25).collect())));
     let mut chokes: Vec<Choke> = top
         .iter()
@@ -187,5 +227,5 @@ pub fn analyze(top: &[Score]) -> Option<Analysis> {
         .collect();
     chokes.sort_by(|a, b| b.gain.total_cmp(&a.gain));
     chokes.truncate(5);
-    Some(Analysis { count: top.len(), level, skills, strong, weak, loss, class, comfort: median(top.iter().take(30).map(Score::sr).collect()), comfort_by, acc: mean(top.iter().map(|s| s.acc)), chokes })
+    Some(Analysis { count: top.len(), level, skills, strong, weak, loss, mods, comfort: median(top.iter().take(30).map(Score::sr).collect()), comfort_by, acc: mean(top.iter().map(|s| s.acc)), chokes })
 }

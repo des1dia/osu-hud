@@ -1,5 +1,25 @@
 # Changelog
 
+## 8.4.0
+
+### Added
+- **Filters for map picks** instead of "Adjust": several skills at once, stars, length, BPM, AR, OD and CS. The filters in use are above the list, a cross removes one. Search has the same filters.
+- **Mods**: HD, HR, DT and any combination of them, or no mod. If nothing is chosen, the HUD takes the mods you play most.
+- **Skill labels** on every map card: Aim, Speed, Streams, Stamina, High AR, Low AR, Tech and others. Bright ones are the reason why the map is in the list. Hold the mouse over a label to see why it is there.
+- **Current map** shows what the map trains and what is inside: jumps, fast notes, sliders.
+- **Messages while the launcher is in the tray**: a private message in the osu! chat shows a card with the name and the text. A click opens the chat. It waits while you play a map. Settings, "Messages in the tray", turns it off.
+- Arrows, PageUp, PageDown, Home and End scroll the list under the mouse in the overlay.
+
+### Changed
+- **New Maps panel**: larger cards with the cover, the difficulty next to the title, all numbers of the map and its labels. A bar shows how much of the training is done.
+- The scroll bar stands out from the background.
+- The style filter in the launcher takes several styles.
+- The chat message with a replay has no link any more, and the HUD sends at most 5 replays a minute.
+
+### Fixed
+- In the game, lists in the overlay could ignore dragging and the mouse wheel. If the game does not pass the wheel on, the HUD reads it from Windows while the overlay is open.
+- Messages in an open chat counted as read while the launcher was in the tray.
+
 ## 8.3.0
 
 ### Added

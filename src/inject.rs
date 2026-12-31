@@ -182,6 +182,10 @@ async fn play(hub: &Arc<Hub>, wake: &Notify, pid: u32) -> Result<()> {
     let (mut input, mut mods, mut keys) = (vec![], Modifiers::NONE, Keys::default());
     // How many times the HUD itself released the input lock: the game sends an event for each.
     let mut own_ends = 0;
+    let mut wheel = {
+        let hub = hub.clone();
+        crate::wheel::Wheel::new(move || hub.wake())
+    };
     let (mut open, mut icon) = (false, Cursor::Default);
     let mut next = Some(Instant::now());
     let mut last = Instant::now();
@@ -225,7 +229,7 @@ async fn play(hub: &Arc<Hub>, wake: &Notify, pid: u32) -> Result<()> {
                                     hub.update(|s| s.menu = !s.menu);
                                 }
                             }
-                            else if on && open && matches!(code, 8 | 37 | 39 | 46) {
+                            else if on && open && matches!(code, 8 | 33 | 34 | 37..=40 | 46) {
                                 input.push(Event::Key { key: key_of(code).unwrap(), physical_key: None, pressed: true, repeat: true, modifiers: mods });
                                 next = Some(Instant::now());
                             }
@@ -238,7 +242,9 @@ async fn play(hub: &Arc<Hub>, wake: &Notify, pid: u32) -> Result<()> {
                         InputEvent::Cursor(c) if open => {
                             let pos = pos2(c.pos.x as f32, c.pos.y as f32) / z;
                             match c.event {
-                                CursorEvent::Leave => input.push(Event::PointerGone),
+                                // Windows may say "the mouse has left" after every move, for example with a transparent window of another program on top.
+                                // Lists would then neither scroll nor move, so the last place counts.
+                                CursorEvent::Leave => {}
                                 CursorEvent::Enter | CursorEvent::Move => input.push(Event::PointerMoved(pos)),
                                 CursorEvent::Action { state, action } => {
                                     let button = match action {
@@ -251,7 +257,10 @@ async fn play(hub: &Arc<Hub>, wake: &Notify, pid: u32) -> Result<()> {
                                 }
                                 CursorEvent::Scroll { axis, delta } => {
                                     let d = delta as f32 / 120.;
-                                    input.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: if axis == ScrollAxis::Y { vec2(0., d) } else { vec2(d, 0.) }, phase: egui::TouchPhase::Move, modifiers: mods });
+                                    let fresh = axis == ScrollAxis::X || wheel.judge.normal(Instant::now());
+                                    if fresh {
+                                        input.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: if axis == ScrollAxis::Y { vec2(0., d) } else { vec2(d, 0.) }, phase: egui::TouchPhase::Move, modifiers: mods });
+                                    }
                                 }
                             }
                             next = Some(Instant::now());
@@ -297,8 +306,16 @@ async fn play(hub: &Arc<Hub>, wake: &Notify, pid: u32) -> Result<()> {
             let s = hub.state.lock();
             (s.menu, s.quit)
         };
+        let missed = wheel.missed(win::foreground() == pid);
+        if missed != 0. {
+            input.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0., missed), phase: egui::TouchPhase::Move, modifiers: mods });
+            next = Some(Instant::now());
+        } else if let Some(t) = wheel.judge.next() {
+            next = Some(next.map_or(t, |n| n.min(t)));
+        }
         if menu != open {
             open = menu;
+            wheel.open(open);
             own_ends += !open as u32;
             conn.request(BlockInput { block: open }).await?;
             // A mouse button could stay pressed if the menu was closed while dragging.
@@ -367,6 +384,8 @@ fn key_of(vk: u8) -> Option<egui::Key> {
     Some(match vk {
         8 => Backspace,
         13 => Enter,
+        33 => PageUp,
+        34 => PageDown,
         35 => End,
         36 => Home,
         37 => ArrowLeft,

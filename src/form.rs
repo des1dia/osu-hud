@@ -140,7 +140,7 @@ mod tests {
     use super::*;
     use crate::{analyzer::SkillRow, mods::Class};
     fn anal() -> Analysis {
-        Analysis { count: 50, level: 200., skills: Vec::<SkillRow>::new(), strong: vec![], weak: vec![Skill::Speed], loss: None, class: Class::NM, comfort: 5., comfort_by: [Some(5.), None, None], acc: 97.5, chokes: vec![] }
+        Analysis { count: 50, level: 200., skills: Vec::<SkillRow>::new(), strong: vec![], weak: vec![Skill::Speed], loss: None, mods: 0, comfort: 5., comfort_by: [Some(5.), None, None], acc: 97.5, chokes: vec![] }
     }
     fn play(stars: f32, acc: f32, q: [f32; 4]) -> Attempt {
         let full = [100., 70., 50., 25.];

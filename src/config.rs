@@ -77,7 +77,7 @@ impl Hotkey {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { mode: Mode::Inject, get: Get::Auto, hotkey: Hotkey::default(), osu_dir: None, no_hud: false, user: None, slow_jump: false, hidden_players: vec![], autostart: false, ready: false, quit_after: false, size: 1., close: Close::Ask, tray_told: false, news: true, later: (String::new(), 0) }
+        Self { mode: Mode::Inject, get: Get::Auto, hotkey: Hotkey::default(), osu_dir: None, no_hud: false, user: None, slow_jump: false, hidden_players: vec![], autostart: false, ready: false, quit_after: false, size: 1., close: Close::Ask, tray_told: false, pings: true, news: true, later: (String::new(), 0) }
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +98,8 @@ pub struct Config {
     /// Interface size of the launcher.
     pub size: f32,
     pub close: Close,
+    /// Private messages show a notification while the launcher is in the tray.
+    pub pings: bool,
     /// The player has seen where the launcher hides.
     pub tray_told: bool,
     /// Show a window about a new version.

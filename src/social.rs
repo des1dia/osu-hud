@@ -42,7 +42,7 @@ struct Msg {
     at: i64,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Room {
+pub enum Room {
     Pm(i64),
     Ch(i64),
 }
@@ -538,8 +538,27 @@ pub struct Social {
     loads: Loads,
     /// Replays that friends have just sent. The launcher asks about them one by one.
     offers: VecDeque<Offer>,
+    /// For notifications while the launcher is in the tray.
+    pub pings: Vec<Ping>,
     /// The player wants to watch this replay.
     pub watch: Option<std::path::PathBuf>,
+}
+/// A private message that came while nobody was looking.
+pub struct Ping {
+    pub room: Room,
+    pub name: String,
+    pub pic: String,
+    pub text: String,
+}
+impl Ping {
+    /// The next notification: the oldest message, and with it all from the same player.
+    pub fn next(l: &mut Vec<Ping>) -> Option<Ping> {
+        let room = l.first()?.room;
+        let (mut out, rest): (Vec<Ping>, Vec<Ping>) = std::mem::take(l).into_iter().partition(|p| p.room == room);
+        *l = rest;
+        let text = out.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n");
+        Some(Ping { text, ..out.pop()? })
+    }
 }
 struct Offer {
     from: i64,
@@ -551,7 +570,7 @@ struct Offer {
 const ASKED: &str = "replay-offers.json";
 impl Social {
     pub fn new() -> Self {
-        Self { tx: None, rx: None, stop: Default::default(), who: Who::default(), social: false, me: 0, people: None, channels: vec![], chats: HashMap::new(), order: vec![], cur: None, tab: Tab::Friends, find: String::new(), live: false, error: None, focus: false, genres: crate::genre::load(), asked: 0, years: HashMap::new(), got: None, found: None, loads: Loads::default(), offers: VecDeque::new(), watch: None }
+        Self { tx: None, rx: None, stop: Default::default(), who: Who::default(), social: false, me: 0, people: None, channels: vec![], chats: HashMap::new(), order: vec![], cur: None, tab: Tab::Friends, find: String::new(), live: false, error: None, focus: false, genres: crate::genre::load(), asked: 0, years: HashMap::new(), got: None, found: None, loads: Loads::default(), offers: VecDeque::new(), pings: vec![], watch: None }
     }
     pub fn poll(&mut self, ctx: &egui::Context, auth: &Auth, visible: bool) -> Option<String> {
         let who = Who { refresh: !auth.refresh.is_empty(), scope: auth.scope.clone() };
@@ -597,6 +616,7 @@ impl Social {
                             }
                         }
                     }
+                    let mut pings = vec![];
                     let c = self.chat(k);
                     if let Some((n, a, lim)) = info {
                         (c.name, c.avatar, c.limit) = (n, a, lim);
@@ -605,6 +625,10 @@ impl Social {
                     let mut last = None;
                     for m in l {
                         if !c.msgs.iter().any(|x| x.id == m.id) {
+                            if now && !seen && m.from != mine && matches!(k, Room::Pm(_)) {
+                                let text = Code::find(&m.text).map_or_else(|| m.text.clone(), |(what, _)| format!("Sent you a replay: {}", what.trim_start_matches("Replay: ")));
+                                pings.push(Ping { room: k, name: m.name.clone(), pic: String::new(), text });
+                            }
                             last = Some(m.clone());
                             c.msgs.push(m);
                         }
@@ -620,6 +644,12 @@ impl Social {
                                 None => Some(format!("{}: {}", m.name, m.text.chars().take(80).collect::<String>())),
                             };
                         }
+                    }
+                    for mut p in pings {
+                        // The message itself comes without the picture.
+                        let friend = self.people.iter().flatten().find(|f| k == Room::Pm(f.id)).map(|f| f.avatar.clone());
+                        p.pic = friend.or_else(|| self.chats.get(&k).map(|c| c.avatar.clone())).unwrap_or_default();
+                        self.pings.push(p);
                     }
                 }
                 Ev::Sent(k, r) => {
@@ -694,6 +724,11 @@ impl Social {
         self.cur = Some(k);
         self.focus = true;
         self.send(if let Room::Ch(c) = k { Cmd::Join(c) } else { Cmd::Open(k) });
+    }
+    /// Opens the chat with a player.
+    pub fn open_chat(&mut self, k: Room, name: &str) {
+        self.tab = Tab::Friends;
+        self.pick(k, name, "");
     }
     pub fn leave(&mut self) {
         if self.cur.take().is_some() {
@@ -1142,4 +1177,14 @@ mod tests {
         let m = msg(&json!({"message_id": 1, "sender_id": 5, "content": "hi", "timestamp": "2026-12-29T00:00:00Z"}), &[json!({"id": 5, "username": "x"})]).unwrap();
         assert_eq!((m.name.as_str(), m.at), ("x", 20816 * 86400));
     }
+}
+#[cfg(test)]
+#[test]
+fn notifications() {
+    let p = |u: i64, t: &str| Ping { room: Room::Pm(u), name: format!("player {u}"), pic: String::new(), text: t.into() };
+    let mut l = vec![p(2, "hi"), p(3, "one"), p(2, "are you there?")];
+    let a = Ping::next(&mut l).unwrap();
+    assert_eq!((a.room, a.name.as_str(), a.text.as_str()), (Room::Pm(2), "player 2", "hi\nare you there?"));
+    assert_eq!(Ping::next(&mut l).map(|p| p.text), Some("one".into()));
+    assert!(Ping::next(&mut l).is_none());
 }

@@ -114,6 +114,30 @@ pub fn paint(ui: &Ui, t: &TextureHandle, r: Rect, round: impl Into<egui::CornerR
     let uv = Rect::from_center_size(pos2(0.5, 0.5), part);
     egui::Image::new((t.id(), s)).uv(uv).corner_radius(round).tint(tint).paint_at(ui, r);
 }
+/// A picture that melts into the background on its right side.
+pub fn fade(ui: &Ui, t: &TextureHandle, r: Rect, round: u8, edge: f32) {
+    let (s, d) = (t.size_vec2(), r.size());
+    let k = (d.x / s.x).max(d.y / s.y);
+    let part = Vec2::new(d.x / (s.x * k), d.y / (s.y * k));
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), part);
+    let (x, u) = (r.max.x - edge, uv.max.x - uv.width() * edge / d.x);
+    let left = Rect::from_min_max(r.min, pos2(x, r.max.y));
+    egui::Image::new((t.id(), s)).uv(Rect::from_min_max(uv.min, pos2(u, uv.max.y))).corner_radius(egui::CornerRadius { nw: round, sw: round, ne: 0, se: 0 }).paint_at(ui, left);
+    let mut m = egui::Mesh::with_texture(t.id());
+    // Several strips: a single one would show its diagonal.
+    const N: u32 = 8;
+    for i in 0..=N {
+        let k = i as f32 / N as f32;
+        let color = egui::Color32::WHITE.gamma_multiply((1. - k) * (1. - k));
+        for (y, v) in [(r.min.y, uv.min.y), (r.max.y, uv.max.y)] {
+            m.vertices.push(egui::epaint::Vertex { pos: pos2(x + edge * k, y), uv: pos2(u + (uv.max.x - u) * k, v), color });
+        }
+    }
+    for i in 0..N * 2 {
+        m.add_triangle(i, i + 1, i + 2);
+    }
+    ui.painter().add(egui::Shape::mesh(m));
+}
 
 fn dir() -> PathBuf {
     config::data_dir().join("covers")
@@ -137,6 +161,11 @@ pub fn decode(b: &[u8], width: u32) -> Option<ColorImage> {
     }
     let i = i.to_rgb8();
     Some(ColorImage::from_rgb([i.width() as usize, i.height() as usize], &i))
+}
+/// Right now, on this thread.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn fetch(j: &Job) -> Option<ColorImage> {
+    load(&Http::new(), j)
 }
 fn load(http: &Http, j: &Job) -> Option<ColorImage> {
     let own = || decode(&fs::read(background(j.local.as_deref()?)?).ok()?, j.width);

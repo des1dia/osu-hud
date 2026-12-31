@@ -7,13 +7,14 @@ use std::{
     time::SystemTime,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Status {
     Installed,
     /// An .osz in Songs: osu! takes it on F5.
     InSongs,
     /// An .osz in Downloads.
     Downloaded,
+    #[default]
     Missing,
 }
 

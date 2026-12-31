@@ -81,8 +81,8 @@ pub struct Map {
     pub hp: f32,
     pub circles: u16,
     pub sliders: u16,
-    /// NM, HR, DT.
-    pub stars: [f32; 3],
+    /// NM, HR, DT, HR and DT together.
+    pub stars: [f32; 4],
     pub length: u32,
     pub bpm: f32,
     pub unplayed: bool,
@@ -147,7 +147,7 @@ pub fn parse_osu(buf: &[u8]) -> Result<Db> {
             *x = if bytes { r.u8()? as f32 } else { r.f32()? };
         }
         r.f64()?;
-        let mut stars = [0f32; 3];
+        let mut stars = [0f32; 4];
         if !bytes {
             for mode in 0..4 {
                 let c = r.count(pair)?;
@@ -160,11 +160,14 @@ pub fn parse_osu(buf: &[u8]) -> Result<Db> {
                     let mods = r.i32()?;
                     r.u8()?;
                     let s = if new_pairs { r.f32()? } else { r.f64()? as f32 };
-                    if let Some(i) = [0, 16, 64].iter().position(|m| *m == mods) {
+                    if let Some(i) = [0, 16, 64, 80].iter().position(|m| *m == mods) {
                         stars[i] = s;
                     }
                 }
             }
+        }
+        if stars[3] == 0. {
+            stars[3] = stars[2] * 1.07;
         }
         r.i32()?;
         let total = r.i32()?.max(0);

@@ -1,7 +1,7 @@
 //! Send a replay to a friend: a list of friends, one click sends the code to their osu! chat.
 use crate::{
     api::{Api, Http},
-    config::Auth,
+    config::{self, Auth},
     images::Images,
     share,
     social::{Person, ago, face, friends, unix},
@@ -163,7 +163,22 @@ impl Picker {
         win::copy_file(&f)
     }
 }
+/// Chat rules forbid flooding, so there is a limit for the overlay and the launcher together.
+const MOST: usize = 5;
+fn wait(sent: &mut Vec<i64>, now: i64) -> Option<i64> {
+    sent.retain(|t| (0..60).contains(&(now - t)));
+    if sent.len() >= MOST {
+        return Some(sent[0] + 60 - now);
+    }
+    sent.push(now);
+    None
+}
 fn send(api: &mut Api, i: &Item, to: i64) -> anyhow::Result<()> {
+    let mut sent: Vec<i64> = config::load("sent.json");
+    if let Some(s) = wait(&mut sent, unix()) {
+        anyhow::bail!("{MOST} replays a minute at most. Wait {s} s.");
+    }
+    config::save("sent.json", &sent);
     let code = share::offer(&i.file, to)?;
     let t = share::message(&i.title, i.acc, i.miss, &code);
     if let Err(e) = api.call("POST", "chat/new", json!({"target_id": to, "message": t, "is_action": false})) {
@@ -171,4 +186,15 @@ fn send(api: &mut Api, i: &Item, to: i64) -> anyhow::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn limit() {
+    let mut l = vec![];
+    assert!((0..5).all(|i| wait(&mut l, 100 + i).is_none()));
+    assert_eq!(wait(&mut l, 110), Some(50));
+    assert_eq!(wait(&mut l, 160), None, "the first one is a minute old");
+    assert_eq!(l.len(), 5);
+    assert_eq!(wait(&mut vec![900; 5], 100), None, "a clock that was set back does not block");
 }

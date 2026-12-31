@@ -75,23 +75,43 @@ fn snap(v: f32, size: f32, lines: &[f32]) -> f32 {
     v
 }
 
-/// A list in a panel: scrolls with the wheel and by holding the left button.
-/// A panel with another text size is a layer that egui does not see under the pointer, so the wheel is given to its list here.
+/// What the mouse does over the panel that is being drawn.
+#[derive(Clone, Copy, Default)]
+struct Over {
+    /// The wheel, only for a panel with another text size: egui does not see that such a layer is under the pointer.
+    wheel: f32,
+    here: bool,
+}
+/// A list in a panel: scrolls with the wheel, by holding the left button, and with the keys.
 pub fn list<R>(ui: &mut Ui, area: egui::ScrollArea, f: impl FnOnce(&mut Ui) -> R) -> R {
     let ctx = ui.ctx().clone();
     let z = ctx.layer_transform_to_global(ui.layer_id()).map_or(1., |t| t.scaling);
     let mut out = finger(area).show(ui, f);
-    if z != 1. {
-        let wheel: f32 = ctx.data_mut(|d| d.remove_temp(Id::new("wheel"))).unwrap_or(0.);
-        let drag = if ctx.is_being_dragged(out.id.with("area")) { ctx.input(|i| i.pointer.delta().y) } else { 0. };
-        // egui moves the list by the distance on the screen, and the text size makes it longer.
-        let y = out.state.offset.y - wheel / z + drag * (1. - 1. / z);
-        let y = y.clamp(0., (out.content_size.y - out.inner_rect.height()).max(0.));
-        if y != out.state.offset.y {
-            out.state.offset.y = y;
-            out.state.store(&ctx, out.id);
-            ctx.request_repaint();
-        }
+    let over: Over = ctx.data_mut(|d| d.remove_temp(Id::new("over"))).unwrap_or_default();
+    let (view, was) = (out.inner_rect.height(), out.state.offset.y);
+    let mut y = was - over.wheel / z;
+    // Counted from the place where the button went down: egui adds up single moves and loses some of them.
+    let (id, held) = (out.id.with("held"), ctx.is_being_dragged(out.id.with("area")));
+    if let (true, Some(to)) = (held, ctx.pointer_interact_pos()) {
+        let (from, start) = ctx.data(|d| d.get_temp::<(f32, f32)>(id)).unwrap_or_else(|| {
+            let from = ctx.input(|i| i.pointer.press_origin()).unwrap_or(to).y;
+            let start = was + ctx.input(|i| i.pointer.delta().y);
+            (from, start)
+        });
+        ctx.data_mut(|d| d.insert_temp(id, (from, start)));
+        y = start - (to.y - from) / z;
+    } else {
+        ctx.data_mut(|d| d.remove_temp::<(f32, f32)>(id));
+    }
+    if over.here && ctx.memory(|m| m.focused().is_none()) {
+        use egui::Key::*;
+        y += ctx.input(|i| [(ArrowDown, 60.), (ArrowUp, -60.), (PageDown, view * 0.85), (PageUp, -view * 0.85), (Home, f32::MIN), (End, f32::MAX)].iter().filter(|k| !i.modifiers.any() && i.key_pressed(k.0)).map(|k| k.1).sum::<f32>());
+    }
+    let y = y.clamp(0., (out.content_size.y - view).max(0.));
+    if y != was {
+        out.state.offset.y = y;
+        out.state.store(&ctx, out.id);
+        ctx.request_repaint();
     }
     out.inner
 }
@@ -258,8 +278,9 @@ impl Wm {
                     }
                 }
                 let z = self.wins[i].zoom;
-                let wheel = if z != 1. && menu && ui.rect_contains_pointer(rect) { ui.input(|i| i.smooth_scroll_delta().y) } else { 0. };
-                ctx.data_mut(|d| d.insert_temp(Id::new("wheel"), wheel));
+                let here = menu && ui.rect_contains_pointer(rect);
+                let wheel = if z != 1. && here { ui.input(|i| i.smooth_scroll_delta().y) } else { 0. };
+                ctx.data_mut(|d| d.insert_temp(Id::new("over"), Over { wheel, here }));
                 let clip = inner.intersect(ui.clip_rect());
                 let mut c = if z == 1. {
                     ui.new_child(UiBuilder::new().max_rect(inner).id_salt(title))
@@ -564,18 +585,33 @@ fn panels_scroll() {
         frame(vec![button(at, false)], &mut top, &mut clicks);
         frame(vec![], &mut top, &mut clicks);
         assert_eq!(clicks, 1);
+        let key = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let start = top;
+        frame(vec![key(egui::Key::PageDown)], &mut top, &mut clicks);
+        frame(vec![], &mut top, &mut clicks);
+        assert!(start - top > 200. / zoom, "zoom {zoom}: PageDown moved the list by {}", start - top);
+        frame(vec![key(egui::Key::PageUp)], &mut top, &mut clicks);
+        frame(vec![], &mut top, &mut clicks);
+        assert!((top - start).abs() < 1.);
+        // Some systems say after every move that the mouse has left the window.
+        for gone in [false, true] {
         // The list goes along with the hand, and nothing is clicked.
         let start = top;
         frame(vec![button(at, true)], &mut top, &mut clicks);
         for k in 1..=20 {
-            frame(vec![Event::PointerMoved(at - vec2(0., 5. * k as f32))], &mut top, &mut clicks);
+            let mut e = vec![Event::PointerMoved(at - vec2(0., 5. * k as f32))];
+            e.extend(gone.then_some(Event::PointerGone));
+            frame(e, &mut top, &mut clicks);
         }
         for _ in 0..3 {
             frame(vec![], &mut top, &mut clicks);
         }
         assert!(((start - top) * zoom - 100.).abs() < 6., "zoom {zoom}: moved by {}", (start - top) * zoom);
         frame(vec![button(at - vec2(0., 100.), false)], &mut top, &mut clicks);
-        frame(vec![], &mut top, &mut clicks);
+        for _ in 0..60 {
+            frame(vec![], &mut top, &mut clicks);
+        }
         assert_eq!(clicks, 1);
+        }
     }
 }

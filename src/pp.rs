@@ -48,14 +48,29 @@ pub struct PpCalc {
     http: Option<Http>,
     last: Option<Instant>,
     diff: HashMap<(String, u32, bool), OsuDifficultyAttributes>,
+    tags: HashMap<(String, u32, bool), Vec<crate::tags::Tag>>,
+}
+fn name(a: &Ask) -> String {
+    if a.md5.is_empty() { a.id.to_string() } else { a.md5.to_owned() }
 }
 
 impl PpCalc {
     pub fn new(cache: PathBuf, http: Option<Http>) -> Self {
-        Self { cache, http, last: None, diff: HashMap::new() }
+        Self { cache, http, last: None, diff: HashMap::new(), tags: HashMap::new() }
     }
-    pub fn raw(&mut self, a: &Ask) -> Option<Vec<u8>> {
-        self.bytes(a, false)
+    /// What the map trains. Only for maps whose file is here. `deep`: with the slow check for spikes.
+    pub fn tags(&mut self, a: &Ask, e: crate::mods::Eff, deep: bool) -> Option<Vec<crate::tags::Tag>> {
+        let key = (name(a), a.mods, deep);
+        if let Some(t) = self.tags.get(&key) {
+            return Some(t.clone());
+        }
+        let ratio = self.calc(a, false).map(|c| c.speed / c.aim.max(0.01));
+        let t = crate::tags::read(&self.bytes(a, false)?, e, a.mods, ratio, deep);
+        if self.tags.len() > 2000 {
+            self.tags.clear();
+        }
+        self.tags.insert(key, t.clone());
+        Some(t)
     }
     fn bytes(&mut self, a: &Ask, net: bool) -> Option<Vec<u8>> {
         if let Some(b) = a.local.as_ref().and_then(|p| fs::read(p).ok()) {
@@ -91,7 +106,7 @@ impl PpCalc {
         if a.mods & (RX | AP) != 0 {
             return None;
         }
-        let key = (if a.md5.is_empty() { a.id.to_string() } else { a.md5.to_owned() }, a.mods, a.lazer);
+        let key = (name(a), a.mods, a.lazer);
         if !self.diff.contains_key(&key) {
             let map = Beatmap::from_bytes(&self.bytes(a, net)?).ok()?;
             if map.mode != rosu_pp::model::mode::GameMode::Osu || map.hit_objects.is_empty() || map.check_suspicion().is_err() {

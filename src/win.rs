@@ -6,6 +6,8 @@ pub enum Call {
     Args(Vec<String>),
     /// From the icon in the tray.
     Show,
+    /// A click on a notification.
+    Note,
     Exit,
 }
 #[cfg(windows)]
@@ -179,6 +181,18 @@ mod imp {
         }
         (!found.1.is_invalid()).then_some(found.1)
     }
+    /// Not the time for notifications: a game owns the whole screen, or a map is being played.
+    /// osu! writes the name of the map into the title of its window, so the memory of the game is not needed for this.
+    pub fn quiet() -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+        if unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE) {
+            return true;
+        }
+        let Some(w) = find_osu().and_then(window) else { return false };
+        let mut t = [0u16; 128];
+        let n = unsafe { GetWindowTextW(w, &mut t) } as usize;
+        String::from_utf16_lossy(&t[..n]).contains(" - ")
+    }
     pub fn raise(pid: u32) {
         use windows::Win32::UI::WindowsAndMessaging::*;
         if foreground() == pid {
@@ -329,7 +343,7 @@ mod imp {
                 *a = b;
             }
         }
-        fn icon(h: HWND, on: bool, tell: bool) {
+        fn icon(h: HWND, on: bool) {
             unsafe {
                 let mut d = NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: h, uID: 1, ..Default::default() };
                 if !on {
@@ -339,12 +353,6 @@ mod imp {
                 (d.uFlags, d.uCallbackMessage) = (NIF_ICON | NIF_MESSAGE | NIF_TIP, ICON);
                 d.hIcon = GetModuleHandleW(None).ok().and_then(|m| LoadIconW(Some(m.into()), PCWSTR(1 as _)).ok()).or_else(|| LoadIconW(None, IDI_APPLICATION).ok()).unwrap_or_default();
                 put(&mut d.szTip, "osu! HUD");
-                if tell {
-                    d.uFlags |= NIF_INFO;
-                    d.dwInfoFlags = NIIF_NONE;
-                    put(&mut d.szInfoTitle, "osu! HUD is in the tray");
-                    put(&mut d.szInfo, "Click the icon to open it. A right click closes it.");
-                }
                 let _ = Shell_NotifyIconW(NIM_ADD, &d);
                 SHOWN.store(1, Ordering::Release);
             }
@@ -394,18 +402,18 @@ mod imp {
                     LRESULT(0)
                 }
                 TRAY => {
-                    icon(h, a.0 != 0, b.0 != 0);
+                    icon(h, a.0 != 0);
                     LRESULT(0)
                 }
                 STOP => {
-                    icon(h, false, false);
+                    icon(h, false);
                     HOME.store(0, Ordering::Release);
                     let _ = unsafe { DestroyWindow(h) };
                     LRESULT(0)
                 }
                 // Explorer has started again: the icon is gone.
                 m if Some(&m) == AGAIN.get() && SHOWN.load(Ordering::Acquire) != 0 => {
-                    icon(h, true, false);
+                    icon(h, true);
                     LRESULT(0)
                 }
                 _ => unsafe { DefWindowProcW(h, m, a, b) },
@@ -440,8 +448,8 @@ mod imp {
                 SendMessageTimeoutW(h, WM_COPYDATA, WPARAM(0), LPARAM(&d as *const _ as _), SMTO_ABORTIFHUNG, 3000, Some(&mut r)).0 != 0 && r == 1
             }
         }
-        pub fn tray(on: bool, tell: bool) -> bool {
-            home().is_some_and(|h| unsafe { PostMessageW(Some(h), TRAY, WPARAM(on as usize), LPARAM(tell as isize)) }.is_ok())
+        pub fn tray(on: bool) -> bool {
+            home().is_some_and(|h| unsafe { PostMessageW(Some(h), TRAY, WPARAM(on as usize), LPARAM(0)) }.is_ok())
         }
         pub fn close() {
             if let Some(h) = home() {
@@ -551,7 +559,10 @@ mod imp {
     pub fn tell(_: &[String]) -> bool {
         false
     }
-    pub fn tray(_: bool, _: bool) -> bool {
+    pub fn tray(_: bool) -> bool {
+        false
+    }
+    pub fn quiet() -> bool {
         false
     }
     pub fn close_port() {}

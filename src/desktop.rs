@@ -8,6 +8,8 @@ struct App {
     hub: Arc<Hub>,
     open: bool,
     want: Option<(f32, u32)>,
+    #[cfg(windows)]
+    wheel: crate::wheel::Wheel,
 }
 pub fn run(hub: Arc<Hub>) -> anyhow::Result<()> {
     let vp = egui::ViewportBuilder::default().with_title("osu! HUD Overlay").with_decorations(false).with_transparent(true).with_always_on_top().with_taskbar(false).with_mouse_passthrough(true).with_active(false).with_resizable(false).with_position([0., 0.]).with_inner_size([1280., 720.]);
@@ -21,13 +23,45 @@ pub fn run(hub: Arc<Hub>) -> anyhow::Result<()> {
         if std::env::var_os("HUD_DEMO").is_some() {
             hub.update(|s| s.menu = true);
         }
-        Ok(Box::new(App { hud: None, hub, open: false, want: None }))
+        #[cfg(windows)]
+        let wheel = {
+            let ctx = cc.egui_ctx.clone();
+            crate::wheel::Wheel::new(move || ctx.request_repaint())
+        };
+        Ok(Box::new(App {
+            hud: None,
+            hub,
+            open: false,
+            want: None,
+            #[cfg(windows)]
+            wheel,
+        }))
     }))
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
 impl eframe::App for App {
     fn clear_color(&self, _v: &egui::Visuals) -> [f32; 4] {
         [0.; 4]
+    }
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // The last place of the mouse counts while the menu is open, as in fullscreen.
+        if self.open {
+            raw.events.retain(|e| !matches!(e, egui::Event::PointerGone));
+        }
+        #[cfg(windows)]
+        {
+            use egui::Event::MouseWheel;
+            self.wheel.open(self.open);
+            let judge = &mut self.wheel.judge;
+            raw.events.retain(|e| !matches!(e, MouseWheel { .. }) || judge.normal(std::time::Instant::now()));
+            let here = self.open && (raw.focused || self.hub.state.lock().focused);
+            let missed = self.wheel.missed(here);
+            if missed != 0. {
+                raw.events.push(MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0., missed), phase: egui::TouchPhase::Move, modifiers: raw.modifiers });
+            } else if let Some(t) = self.wheel.judge.next() {
+                _ctx.request_repaint_after(t.saturating_duration_since(std::time::Instant::now()));
+            }
+        }
     }
     fn ui(&mut self, ui: &mut egui::Ui, _f: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();

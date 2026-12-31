@@ -54,11 +54,19 @@ pub enum Kind {
     Ok,
     Bad,
 }
+/// What the current map trains. Read once per map, not with every frame of the game.
+#[derive(Default, Clone)]
+pub struct What {
+    key: (String, u32),
+    pub tags: Vec<crate::tags::Tag>,
+    pub inside: String,
+}
 #[derive(Default)]
 pub struct State {
     pub game: bool,
     pub focused: bool,
     pub tick: Tick,
+    pub what: What,
     pub session: Session,
     pub analysis: Option<Analysis>,
     pub source: &'static str,
@@ -127,6 +135,7 @@ pub struct Hub {
     io: mpsc::Sender<Io>,
     work: mpsc::Sender<Work>,
     look: mpsc::Sender<Look>,
+    what: mpsc::Sender<((String, u32), String, mods::Eff)>,
 }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -241,8 +250,8 @@ impl Hub {
         win::exit()
     }
     pub fn start(cfg: Config) -> Arc<Self> {
-        let ((io, io_rx), (work, work_rx), (look, look_rx)) = (mpsc::channel(), mpsc::channel(), mpsc::channel());
-        let hub = Arc::new(Self { state: Mutex::new(State { pools: crate::pools::Pools::load(), training: crate::training::Training::load(), ..Default::default() }), osu: Default::default(), restart: Default::default(), cfg, wake: OnceLock::new(), jump: Mutex::new(None), reads: Default::default(), start: Instant::now(), last: Default::default(), io, work, look });
+        let ((io, io_rx), (work, work_rx), (look, look_rx), (what, what_rx)) = (mpsc::channel(), mpsc::channel(), mpsc::channel(), mpsc::channel());
+        let hub = Arc::new(Self { state: Mutex::new(State { pools: crate::pools::Pools::load(), training: crate::training::Training::load(), ..Default::default() }), osu: Default::default(), restart: Default::default(), cfg, wake: OnceLock::new(), jump: Mutex::new(None), reads: Default::default(), start: Instant::now(), last: Default::default(), io, work, look, what });
         let lib = Arc::new(Mutex::new(Library::default()));
         // A crash in one of the threads must not leave the HUD half alive: it is logged by the hook, and the thread starts again.
         let spawn = |n: &str, f: Box<dyn Fn() + Send>| thread::Builder::new().name(n.into()).spawn(move || {
@@ -257,6 +266,8 @@ impl Hub {
             let h = hub.clone();
             spawn("closer", Box::new(move || crate::game::closer(&h)));
         }
+        let h = hub.clone();
+        spawn("labels", Box::new(move || what_loop(&h, &what_rx)));
         let (h, l) = (hub.clone(), lib.clone());
         spawn("disk", Box::new(move || disk_loop(&h, &l, &io_rx)));
         let h = hub.clone();
@@ -269,6 +280,23 @@ impl Hub {
     }
 }
 
+fn what_loop(hub: &Hub, rx: &mpsc::Receiver<((String, u32), String, mods::Eff)>) {
+    let mut pp = PpCalc::new(config::data_dir().join("maps"), None);
+    while let Ok(mut m) = rx.recv() {
+        // The player runs through the song list: only the last map matters.
+        while let Ok(n) = rx.recv_timeout(Duration::from_millis(120)) {
+            m = n;
+        }
+        let (key, path, e) = m;
+        let tags = pp.tags(&Ask { id: 0, md5: &key.0, local: Some(path.clone().into()), mods: key.1, lazer: false, acc: 0., play: None }, e, true).unwrap_or_default();
+        let inside = std::fs::read(path).ok().and_then(|b| crate::find::shape(&b, mods::rate(key.1))).map(|s| crate::tags::inside(&s)).unwrap_or_default();
+        hub.update(|s| {
+            if s.what.key == key {
+                (s.what.tags, s.what.inside) = (tags, inside);
+            }
+        });
+    }
+}
 fn game_loop(hub: &Hub) {
     #[cfg(feature = "demo")]
     if let Ok(url) = std::env::var("HUD_TOSU") {
@@ -302,6 +330,11 @@ pub fn on_data(hub: &Hub, d: feed::Data) {
     let mut diary = None;
     let mut s = hub.state.lock();
     let mut changed = s.tick != t || s.focused != d.game.focused;
+    let key = (t.md5.clone(), d.mods.unwrap_or(0));
+    if s.what.key != key && t.stars > 0. {
+        let _ = hub.what.send((key.clone(), t.path.clone(), mods::Eff { ar: t.ar, od: t.od, bpm: t.bpm, length: t.length }));
+        s.what = What { key, ..Default::default() };
+    }
     (s.tick, s.focused) = (t, d.game.focused);
     if d.profile.pp > 0. {
         (s.pp, s.rank) = (d.profile.pp, d.profile.global_rank);
@@ -644,7 +677,7 @@ fn find_loop(hub: &Arc<Hub>, lib: &Arc<Mutex<Library>>, rx: &mpsc::Receiver<Look
         })
     };
     loop {
-        let refine = cur.as_ref().is_some_and(|f| f.key.2.is_some()) && (styles.left() > 0 || left > 0);
+        let refine = cur.as_ref().is_some_and(|f| f.key.2 != 0) && (styles.left() > 0 || left > 0);
         let c = match rx.recv_timeout(Duration::from_secs(if refine { 3 } else { 3600 })) {
             // Old maps have their own thread, and only the last search is needed.
             Ok(c) => {
@@ -741,7 +774,7 @@ fn old_maps(hub: &Hub, lib: &Mutex<Library>, age: usize, seed: u64) {
     let (all, mut own) = {
         let l = lib.lock();
         let list = nostalgia::old(nostalgia::local(&l), age, now, seed);
-        let own: Vec<Item> = list.iter().take(12).filter_map(|p| l.db.maps.iter().find(|m| m.id == p.id).map(|m| Item { why: p.about(now), ..Item::own(m) })).collect();
+        let own: Vec<Item> = list.iter().take(12).filter_map(|p| l.db.maps.iter().find(|m| m.id == p.id).map(|m| Item { note: p.about(now), ..Item::own(m) })).collect();
         (list.len(), own)
     };
     price(&mut own, &top, lib, &mut pp);
@@ -752,7 +785,7 @@ fn old_maps(hub: &Hub, lib: &Mutex<Library>, age: usize, seed: u64) {
     }
     let r = nostalgia::Online::load().away(&mut api, age, seed, 6, |set| lib.lock().status(set) == Status::Installed);
     let (mut site, note) = match r {
-        Ok(l) => (l.iter().filter_map(|(s, p)| Some(Item { why: p.about(now), ..Item::web(s, s.diffs.first()?) })).collect::<Vec<_>>(), None),
+        Ok(l) => (l.iter().filter_map(|(s, p)| Some(Item { note: p.about(now), ..Item::web(s, s.diffs.first()?) })).collect::<Vec<_>>(), None),
         Err(e) => (vec![], Some(format!("osu! website is unavailable: {e}"))),
     };
     mark(site.iter_mut(), &lib.lock(), &hub.state.lock().waiting);

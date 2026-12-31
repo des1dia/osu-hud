@@ -27,10 +27,11 @@ OVERLAY PANELS
     pin   when to show it: Overlay only, Hide in play, Always
   Panels (button at the bottom): presets, visibility, background, size of everything, theme.
   Hold Alt while dragging a panel to turn off snapping.
-  Lists scroll with the wheel, or hold the left button and drag, like on a phone.
+  Lists scroll with the wheel, the bar on the right, arrows, PageUp and PageDown. Or hold the left
+  button and drag, like on a phone.
 
   Player       strong and weak skills, lost pp, plays worth a retry
-  Maps         For you: a list for one goal. Start opens the first map
+  Maps         For you: a list for one goal. Start opens the first map. "Filters" is below
                Search: your maps first, then the website
                Nostalgia: random maps you have not played for months or years
                Pools: Ctrl + PageDown and Ctrl + PageUp in song select switch maps
@@ -39,7 +40,20 @@ OVERLAY PANELS
                Last play: accuracy, UR and mistakes right after a map. "Send to friend"
                After a fail, press F2 on the fail screen: osu! saves the replay, the HUD finds it
                Progress: skills by week and check maps
-  Current map  pp for 95-100%, Watch autoplay, Trainer, Practice
+  Current map  what the map trains, pp for 95-100%, Watch autoplay, Trainer, Practice
+
+  Filters (Maps, "For you" and "Search"):
+    Skills    one or more. Maps that train all of them come first. Nothing: the HUD chooses
+    Mods      HD, HR, DT together or alone, or No mod. Nothing: the mods you play most
+    Map       stars, length, BPM, AR, OD, CS, as you play them with the mods. Drag an end, or the
+              middle to move both
+    Where     all maps, installed, not installed
+  Above the list, grey is chosen by the HUD, colored is chosen by you. The cross removes a filter.
+
+  Labels on maps come from the notes in the map file: Aim, Speed, Streams, Stamina, Accuracy (high
+  OD, steady rhythm), Consistency (2:00-5:30 without spikes), High AR (10+), Low AR (up to 8.8),
+  Tech, Alt, Precision (CS 5+), Mixed. Maps from the website are judged by numbers until the
+  download.
 
   Skills: 100 means as good as your overall top 5. Aim, Speed, Stamina, High AR and Low AR compare
   your best 5 plays of that kind with it, Accuracy and Consistency show how little pp you lose to
@@ -55,7 +69,9 @@ LAUNCHER
   Home      music player with your maps, by genre
   Maps      All, Installed, Not installed. "Filters" has stars, genre and style
   Replays   your replays by year. "My mistakes" shows what goes wrong again and again
-  Friends   who is online, chat and channels (sign-in needed)
+  Friends   who is online, chat and channels (sign-in needed). While the launcher is in the tray,
+            a private message shows a card on the screen, but not over a map that you play. A click
+            opens the chat. Settings, "Messages in the tray"
   Settings  folder, account, overlay, theme, size, version
 
   Search understands words and conditions:
@@ -68,6 +84,7 @@ REPLAYS FOR FRIENDS
             the chat on the Friends page shows "Download", then "Watch". You need the same map.
   Both need sign-in with chat. Those who do not have the HUD only see the text.
   "Copy file" is for Discord and others: paste it with Ctrl + V.
+  The HUD sends at most 5 replays a minute: the chat rules of osu! forbid flooding.
   The code works for 14 days while the HUD of the sender runs, the tray is enough. If it is off, the
   other HUD waits and tries again. Settings, "Shared now", "Stop sharing" takes everything back.
   The data goes through a public relay of iroh (n0.computer), encrypted. The relay sees both IP
@@ -118,7 +135,8 @@ REPLAY KEYS
 
 
 GOOD TO KNOW
-  The HUD only reads the memory of osu! and never changes it.
+  The HUD only reads the memory of osu! and never changes it. While the overlay is open, it also
+  reads the mouse wheel from Windows, for mice whose wheel the game does not pass on.
   To open a map, it types the map number into the song select search and clears it. It never types
   during a map. Turn it off: Settings, "Open a map in osu!", "With a link".
   "Fullscreen" mode attaches to osu!, like the Steam overlay does. osu! has not approved this,

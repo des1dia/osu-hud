@@ -90,16 +90,15 @@ impl Code {
         hex(&self.pass)
     }
 }
-/// The chat message. Those who do not have the HUD see what it is.
+/// The chat message. No links: the chat rules treat them as advertising.
 pub fn message(title: &str, acc: f32, miss: u32, code: &Code) -> String {
     let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").replace('#', "").chars().take(150).collect();
-    let home = crate::update::repo().map(|r| format!(" (for osu! HUD, github.com/{r})")).unwrap_or_default();
     let miss = match miss {
         0 => "no misses".to_owned(),
         1 => "1 miss".to_owned(),
         n => format!("{n} misses"),
     };
-    format!("Replay: {title}, {acc:.2}%, {miss} {TAG}{}{home}", code.text())
+    format!("Replay: {title}, {acc:.2}%, {miss} {TAG}{}", code.text())
 }
 
 fn dir() -> PathBuf {
