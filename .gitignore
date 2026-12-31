@@ -1,0 +1,6 @@
+/target
+/dist
+# The key that signs releases. Never publish it.
+*.key
+*.zip
+log*.txt

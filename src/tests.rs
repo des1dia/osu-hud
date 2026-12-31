@@ -1,0 +1,223 @@
+use crate::{
+    analyzer::*,
+    config::Layout,
+    library::{Library, Status},
+    mods::*,
+    osudb::*,
+    recommend::*,
+    session::{End, Session},
+    feed::Data,
+    wm::{HEAD, Pin, Win, Wm},
+};
+use egui::{Rect, pos2, vec2};
+use std::fs;
+
+#[derive(Default)]
+struct W(Vec<u8>);
+impl W {
+    fn b(&mut self, b: impl AsRef<[u8]>) -> &mut Self {
+        self.0.extend_from_slice(b.as_ref());
+        self
+    }
+    fn i(&mut self, v: i32) -> &mut Self {
+        self.b(v.to_le_bytes())
+    }
+    fn s(&mut self, s: &str) -> &mut Self {
+        if s.is_empty() {
+            return self.b([0]);
+        }
+        self.b([11]);
+        let mut n = s.len();
+        while n > 127 {
+            self.b([(n & 127) as u8 | 128]);
+            n >>= 7;
+        }
+        self.b([n as u8]).b(s)
+    }
+}
+fn db(ids: &[i32], version: i32) -> Vec<u8> {
+    let mut w = W::default();
+    w.i(version).i(ids.len() as i32).b([0; 9]).s("Tester").i(ids.len() as i32);
+    for id in ids {
+        if version < 20191106 {
+            w.i(0);
+        }
+        w.s("A").s("").s(&format!("Песня {id}")).s("").s("C").s("Insane").s("a.mp3").s(&format!("m{id}")).s("map.osu").b([4]).b([0; 6]).b([0; 8]);
+        for d in [9f32, 4., 5., 8.] {
+            w.b(d.to_le_bytes());
+        }
+        w.b(1.4f64.to_le_bytes());
+        for mode in 0..4 {
+            w.i(if mode == 0 { 2 } else { 0 });
+            for (m, s) in [(0, 5f32), (64, 7.)].iter().filter(|_| mode == 0) {
+                w.b([8]).i(*m);
+                if version >= 20250107 { w.b([12]).b(s.to_le_bytes()) } else { w.b([13]).b((*s as f64).to_le_bytes()) };
+            }
+        }
+        w.i(200).i(240_000).i(0).i(2);
+        w.b((60000f64 / 180.).to_le_bytes()).b(0f64.to_le_bytes()).b([1]).b((-100f64).to_le_bytes()).b(500f64.to_le_bytes()).b([0]);
+        w.i(*id).i(id * 10).i(0).b([9; 4]).b([0; 2]).b([0; 4]).b([0]).s("").s("tags").b([0; 2]).s("").b([1]).b((621_355_968_000_000_000 + (1_500_000_000 + *id as i64) * 10_000_000).to_le_bytes()).b([0]).s(&format!("{} A - S", id * 10)).b([0; 8 + 5 + 4 + 1]);
+    }
+    w.i(5);
+    w.0
+}
+fn tmp(n: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("hud-{n}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&d);
+    d
+}
+
+#[test]
+fn osu_db() {
+    for v in [20250115, 20240101, 20180101] {
+        let d = parse_osu(&db(&[1, 2], v)).unwrap();
+        assert!(d.supporter && d.player == "Tester" && d.maps.len() == 2);
+        let m = &d.maps[1];
+        assert_eq!((m.id, m.set, m.bpm, m.length, &*m.title, m.stars, m.last), (2, 20, 180., 240, "Песня 2", [5., 0., 7.], 1_500_000_002));
+    }
+    let b = db(&[1], 20250115);
+    for n in 0..b.len() - 4 {
+        assert!(parse_osu(&b[..n]).is_err(), "{n}");
+    }
+}
+#[test]
+fn mods_effect() {
+    let e = effective(9., 8., 180., 90, DT);
+    assert_eq!((e.ar, e.od, e.bpm, e.length), (10.33, 9.78, 270., 60.));
+    let e = effective(9., 8., 180., 90, HR);
+    assert_eq!((e.ar, e.od), (10., 10.));
+    assert_eq!(name(HD | NC | DT | 1), "HDNC");
+    assert_eq!(Class::of(HD | DT | NC), Some(Class::DT));
+}
+#[test]
+fn library_flow() {
+    let d = tmp("lib");
+    let (songs, dl) = (d.join("Songs"), d.join("dl"));
+    fs::create_dir_all(songs.join("10 A - S")).unwrap();
+    fs::create_dir_all(&dl).unwrap();
+    fs::write(songs.join("10 A - S/map.osu"), "x").unwrap();
+    fs::write(d.join("osu!.db"), db(&[1, 3], 20250115)).unwrap();
+    let mut l = Library::open(d.clone(), Some(dl.clone()));
+    assert_eq!(l.check(10), Status::Installed);
+    assert_eq!(l.check(30), Status::Missing, "the folder is gone, the database still has it");
+    assert_eq!(l.check(20), Status::Missing);
+    fs::write(dl.join("20 A - S.osz"), "").unwrap();
+    assert_eq!(l.check(20), Status::Downloaded);
+    fs::write(songs.join("20 A - S.osz"), "").unwrap();
+    assert_eq!(l.check(20), Status::InSongs);
+    fs::remove_file(songs.join("20 A - S.osz")).unwrap();
+    fs::create_dir(songs.join("20 A - S")).unwrap();
+    assert!(l.changed());
+    assert_eq!(l.rescan(), 1);
+    assert!(!l.changed());
+    assert_eq!(l.status(20), Status::Installed);
+    fs::write(d.join("osu!.me.cfg"), "Username = x\nBeatmapDirectory = Other\n").unwrap();
+    assert!(Library::open(d.clone(), None).songs.ends_with("Other"));
+    fs::remove_dir_all(d).unwrap();
+}
+fn sc(id: i32, pp: f32, aim: f32, speed: f32) -> Score {
+    Score { id, pp, acc: 98., stars: 5., ar: 9.3, od: 8.5, bpm: 180., length: 100, calc: Some(Calc { stars: 5., aim, speed, ss: pp * 1.1, fc: pp, pp }), ..Default::default() }
+}
+fn tops() -> Vec<Score> {
+    (0..20).map(|i| sc(1000 + i, 300. - i as f32, 2.8, 1.95)).chain((0..6).map(|i| sc(2000 + i, 150. - i as f32, 2.2, 2.4))).collect()
+}
+#[test]
+fn analysis() {
+    let a = analyze(&tops()).unwrap();
+    let v = |s| a.skills.iter().find(|k| k.skill == s).unwrap().value;
+    assert_eq!((v(Aim), v(Speed), v(Stamina)), (Some(100), Some(50), None));
+    assert_eq!(a.weak[0], Speed);
+    assert!(a.weak.iter().all(|w| !a.strong.contains(w)));
+    assert!(analyze(&tops()[..4]).is_none());
+    let t = [sc(1, 100., 1., 1.), sc(2, 90., 1., 1.)];
+    assert_eq!(gain(&t, 1, 80.), 0.);
+    assert!((gain(&t, 1, 110.) - 10.).abs() < 1e-3);
+}
+#[test]
+fn plans() {
+    let a = analyze(&tops()).unwrap();
+    let mut q = Query { goal: Goal::Weak, class: Some(Class::DT), pool: Pool::All, round: 0, shift: None, focus: None };
+    let mut p = plan(&a, None, &q);
+    assert_eq!(p.focus, Some(Speed));
+    assert_eq!(search_text(&p), "stars>=3.03 stars<=3.52 bpm>=113");
+    (p.focus, p.class) = (Some(Stamina), Class::NM);
+    assert!(search_text(&p).ends_with("length>=110"));
+    q.goal = Goal::Warm;
+    assert_eq!(plan(&a, None, &q).max_len, Some(180.));
+}
+#[test]
+fn session_flow() {
+    let d = |st: i32, t: f32, score: f64, who: &str, pp: f32| -> Data {
+        serde_json::from_value(serde_json::json!({"state": {"number": st}, "profile": {"name": "P", "pp": pp, "globalRank": 500}, "beatmap": {"checksum": "a", "title": "T", "time": {"live": t}}, "play": {"playerName": who, "score": score, "accuracy": 97, "hits": {"300": (score / 10.) as u32, "0": 0}, "pp": {"current": score / 10.}}})).unwrap()
+    };
+    let mut s = Session::new(0.);
+    for x in [d(5, 0., 0., "P", 1000.), d(2, 0., 0., "P", 1000.), d(2, 20000., 500., "P", 1000.), d(2, 100., 0., "P", 1000.), d(2, 30000., 900., "P", 1000.)] {
+        s.feed(&x, 1.);
+    }
+    assert!(s.feed(&d(7, 30000., 900., "P", 1012.), 60.));
+    assert_eq!(s.plays.iter().map(|p| p.end).collect::<Vec<_>>(), [End::Retry, End::Pass]);
+    assert_eq!(s.pp_gain(), Some(12.));
+    for x in [d(2, 0., 0., "Other", 1.), d(2, 9000., 900., "Other", 1.), d(5, 0., 0., "P", 1.), d(2, 0., 0., "P", 1.), d(2, 900., 20., "P", 1.), d(5, 0., 0., "P", 1.)] {
+        s.feed(&x, 61.);
+    }
+    assert_eq!(s.plays.len(), 2);
+}
+#[test]
+fn windows() {
+    let ctx = egui::Context::default();
+    crate::theme::apply(&ctx);
+    let scr = vec2(1600., 900.);
+    let r = |x, y, w, h| Rect::from_min_size(pos2(x, y), vec2(w, h));
+    let mut wm = Wm::new(vec![Win::new("a", "A", r(300., 200., 400., 300.), vec2(200., 100.)), Win::new("b", "B", r(1000., 200., 300., 300.), vec2(200., 100.))], scr, &Layout::default());
+    let mut t = 0.;
+    let mut frame = |wm: &mut Wm, ev: Vec<egui::Event>| {
+        t += 0.05;
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Default::default(), scr)), time: Some(t), events: ev, ..Default::default() };
+        let _ = ctx.run_ui(raw, |ui| (0..2).for_each(|i| wm.show(ui.ctx(), i, true, 0.9, |ui| { ui.label("x"); })));
+    };
+    (0..3).for_each(|_| frame(&mut wm, vec![]));
+    let btn = |p: egui::Pos2, pressed| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    let mv = egui::Event::PointerMoved;
+    let mut drag = |wm: &mut Wm, a: egui::Pos2, b: egui::Pos2| {
+        frame(wm, vec![mv(a)]);
+        frame(wm, vec![btn(a, true)]);
+        frame(wm, vec![mv(a.lerp(b, 0.5))]);
+        frame(wm, vec![mv(b)]);
+        frame(wm, vec![btn(b, false)]);
+        for _ in 0..12 {
+            frame(wm, vec![]);
+        }
+    };
+    drag(&mut wm, pos2(350., 215.), pos2(450., 265.));
+    assert_eq!(wm.wins[0].rect, r(400., 250., 400., 300.));
+    drag(&mut wm, pos2(450., 265.), pos2(655., 265.));
+    assert_eq!(wm.wins[0].rect.max.x, 1000., "snapped to the neighbour");
+    drag(&mut wm, pos2(620., 265.), pos2(25., 20.));
+    assert_eq!(wm.wins[0].rect.min, pos2(0., 0.), "snapped to the corner");
+    drag(&mut wm, pos2(397., 297.), pos2(497., 347.));
+    assert_eq!(wm.wins[0].rect.size(), vec2(500., 350.));
+    drag(&mut wm, pos2(498., 348.), pos2(10., 10.));
+    assert_eq!(wm.wins[0].rect.size(), vec2(200., 100.), "not below the minimum");
+    let max = |w: &Win| w.rect.right_top() + vec2(-42., 16.);
+    let p = max(&wm.wins[0]);
+    drag(&mut wm, p, p);
+    assert_eq!(wm.wins[0].rect, crate::wm::full(scr));
+    assert_eq!(wm.layout()["a"].w, 200.);
+    drag(&mut wm, pos2(800., 10.), pos2(800., 400.));
+    assert_eq!(wm.wins[0].rect.size(), vec2(200., 100.));
+    let p = wm.wins[1].rect.right_top() + vec2(-98., 16.);
+    drag(&mut wm, p, p);
+    let at = wm.wins[1].rect.right_top();
+    assert_eq!(wm.wins[1].pin, Pin::Off);
+    let q = at + vec2(-112. + 60., HEAD + 4. + 6. + 42. + 5. + 20.);
+    drag(&mut wm, q, q);
+    assert!(wm.wins[1].pin == Pin::Menus, "{:?}", wm.wins[1].pin);
+    let p = at + vec2(-70., 16.);
+    drag(&mut wm, p, p);
+    assert!(wm.wins[1].rolled);
+    let l = Layout { wins: wm.layout(), ..Default::default() };
+    let again = Wm::new(vec![Win::new("b", "B", r(0., 0., 1., 1.), vec2(200., 100.))], scr, &l);
+    assert_eq!(again.wins[0].rect, wm.wins[1].rect);
+    wm.resize(vec2(1280., 720.));
+    assert!(wm.wins.iter().all(|w| w.rect.min.x >= 0. && w.rect.min.y <= 720. - 32.));
+}

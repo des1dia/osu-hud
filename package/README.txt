@@ -1,0 +1,126 @@
+osu! HUD 8
+
+An overlay and a launcher for osu!stable on Windows. pp counter, session and player analysis,
+map picks, pools, replays with mistakes, autoplay, a map trainer, friends and chat.
+https://github.com/des1dia/osu-hub
+
+
+START
+  1. Unpack the archive into a normal folder, not into Program Files.
+  2. Run osu-hud.exe. The first start asks for the osu! folder, sign-in and screen mode.
+  3. Press Play. The launcher hides in the tray and comes back when you close osu!.
+  4. Shift + Tab in the game opens and closes the overlay.
+
+  Update: the launcher looks for a new version on GitHub and shows a window. "Update" downloads
+          and installs it. Your settings stay. Only versions signed by the author are accepted.
+          "Do not show this again" leaves only the small Update button on the left.
+  Tray:   the close button asks if the launcher should hide in the tray or close. There is always
+          one launcher: Trainer and Watch autoplay from the overlay open in it.
+          Click the icon to open it, right click to close it. Settings, "Close button".
+  Exit:   the HUD closes a few seconds after osu!. The red "Stop HUD" button does it at once.
+          Settings, "When osu! closes": open the launcher again or close everything.
+
+
+OVERLAY PANELS
+  Title bar buttons:
+    Aa    text size and background of this panel. Ctrl + mouse wheel over a panel also works
+    pin   when to show it: Overlay only, Hide in play, Always
+  Panels (button at the bottom): presets, visibility, background, size of everything, theme.
+  Hold Alt while dragging a panel to turn off snapping.
+  Lists scroll with the wheel, or hold the left button and drag, like on a phone.
+
+  Player       strong and weak skills, lost pp, plays worth a retry
+  Maps         For you: a list for one goal. Start opens the first map
+               Search: your maps first, then the website
+               Nostalgia: random maps you have not played for months or years
+               Pools: Ctrl + PageDown and Ctrl + PageUp in song select switch maps
+  Session      Session: your form today, after 6 maps
+               Multiplayer matches count too. No health left at the end is a fail
+               Last play: accuracy, UR and mistakes right after a map
+               Progress: skills by week and check maps
+  Current map  pp for 95-100%, Watch autoplay, Trainer, Practice
+
+  Skills: 100 means as good as your overall top 5. Aim, Speed, Stamina, High AR and Low AR compare
+  your best 5 plays of that kind with it, Accuracy and Consistency show how little pp you lose to
+  100s and to misses. A skill needs 3 plays of its kind in your top 100. The shape has one corner
+  for each skill with enough plays, so 4 corners or 5 say nothing about how good you are.
+
+  Pools also go to osu! collections, but only when osu! closes: the game keeps them in memory.
+  "Restart osu! now" does it at once. Your own collections stay as they are.
+  Backups: %APPDATA%\osu-hud-rs\backups
+
+
+LAUNCHER
+  Home      music player with your maps, by genre
+  Maps      All, Installed, Not installed. "Filters" has stars, genre and style
+  Replays   your replays by year. "My mistakes" shows what goes wrong again and again
+  Friends   who is online, chat and channels (sign-in needed)
+  Settings  folder, account, overlay, theme, size, version
+
+  Search understands words and conditions:
+    stars>5  ar>=9  od<9  cs=4  bpm>180  length<2:00  artist=camellia  creator=...  tag=...
+
+
+NOSTALGIA
+  Launcher: Maps, "Nostalgia". Overlay: Maps, "Nostalgia". "Shuffle" picks other maps.
+  osu! itself writes down when you last played every installed map, and the HUD reads that date.
+  With sign-in you also see maps you no longer have. The osu! website knows how many times you
+  played them, but not when, so the date there is the date of your newest score.
+  The first search takes about 20 seconds, then the list is kept for a week.
+
+
+AUTOPLAY
+  Watch any map before you play it: "Autoplay" on a cover or "Watch autoplay" on the map page.
+  "Hard parts" lists the hardest places. Click one to loop it.
+  A map that is not installed plays without music.
+
+
+TRAINER
+  Map page, "Trainer". It makes a copy of the map with another speed (0.5-2.0x), AR, OD, CS and HP.
+    AR and OD follow the speed   as they do with DT. Turn it off to keep the numbers of the map
+    Change pitch                 off: the music only gets faster or slower
+    I will play it with DT       osu! stops at AR 10 and OD 10. With DT they can go up to 11
+    Music offset                 change it if the notes are early or late
+  "Create and open in osu!" sends the new map to the game as a separate set. The original stays.
+  These maps are unranked: no pp and no leaderboard. osu! must not offer "Update" for them.
+  If it does, the map was made by version 8.0.0 or older: delete it and create it again.
+
+  "Practice" cuts out a hard part, about 10 seconds, and loops it at 75, 90 and 100% speed.
+
+
+REPLAY KEYS
+  Space          pause
+  Left, Right    5 seconds back and forward, with Shift 1 second
+  Up, Down       speed from 10% to 200%
+  , and .        one frame back and forward
+  N and M        previous and next mistake
+  A and B        loop a part
+  S              sound on or off. Replays start muted
+  F              full screen
+  Esc            close
+  You can drop an .osr file onto the window. "Video" saves MP4 to Videos\osu! HUD.
+  Hits are counted again from the map, so a single note may differ from the game.
+  The result from the file is always on the "Stats" tab.
+
+
+GOOD TO KNOW
+  The HUD only reads the memory of osu! and never changes it.
+  To open a map, it types the map number into the song select search and clears it. It never types
+  during a map. Turn it off: Settings, "Open a map in osu!", "With a link".
+  "Fullscreen" mode attaches to osu!, like the Steam overlay does. osu! has not approved this,
+  so the risk is yours. "Borderless or windowed" mode does not touch the game.
+  "Start with osu!" adds a small process to Windows startup. It waits for osu! and always stays in
+  Task Manager. Turn it off before you move or delete osu-hud.exe.
+  osu! allows chat only to an OAuth application of your own account. The guide is in Settings.
+  Data, log.txt and log-old.txt of the start before: %APPDATA%\osu-hud-rs
+
+
+CREDITS
+  asdf-overlay (MIT/Apache-2.0), egui, rosu-pp, rosu-map, lzma-rs, ed25519-compact (MIT),
+  cpal (Apache-2.0), tungstenite (MIT/Apache-2.0), symphonia (MPL-2.0), vorbis_rs, libvorbis and
+  libogg (BSD-3-Clause), openh264 (BSD-2-Clause), a Third-Party Modified Version of the Fraunhofer
+  FDK AAC Codec Library for Android (own license, see NOTICE-fdk-aac.txt).
+  Licenses of all libraries: overlay\THIRD-PARTY.txt. osu! HUD itself is under the MIT license.
+  Memory addresses were checked against rosu-memory-lib (MIT) and tosu (LGPL-3.0). Hit rules were
+  learned from danser-go (GPL-3.0) and osu!lazer (MIT), the code is written for this program.
+  Not affiliated with ppy Pty Ltd.

@@ -1,0 +1,6 @@
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+# Read by Notepad and covered by the signature: keep the bytes as they are.
+package/** -text
+vendor/** linguist-vendored

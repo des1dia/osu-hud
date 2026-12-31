@@ -1,0 +1,150 @@
+# Changelog
+
+## 8.2.0
+
+### Added
+- **The launcher can stay in the tray.** The close button asks: hide in tray or close. "Do not ask again" remembers the answer, Settings change it.
+- **A window about a new version** with Update, What is new and a cross. "Do not show this again" leaves only the Update button.
+
+### Changed
+- **There is only one launcher.** Trainer, Watch autoplay and replays from the overlay open in the launcher that is already running or waits in the tray, not in a new copy.
+- Play hides the launcher in the tray instead of closing it. In the tray it draws nothing and does not read files. To close it as before, choose Settings, "Close button", "Close".
+- **Updates come from GitHub.** The launcher looks for a new version when it starts, shows **Update**, downloads and installs it in one click. Before, you had to put the archive into Downloads.
+- Settings: "Check for updates", "What is new" and a link to GitHub.
+
+## 8.1.0
+
+### Added
+- **Nostalgia**: random maps you have not played for 6 months to 5 years. In the launcher and in the overlay.
+- Lists scroll when you hold the left mouse button and drag, like on a phone.
+
+### Fixed
+- Multiplayer matches were not counted as passed. Last play and the final pp also work after a match now.
+- The mouse wheel did not work in overlay panels with a changed text size.
+- Lists on different pages shared one scroll position.
+
+## 8.0.1
+
+### Added
+- Settings: what to do when osu! closes, open the launcher or close the HUD.
+
+### Changed
+- The code that judges replays, stacks notes and turns spinners was written anew.
+- Alt + F4 closes osu! even when the overlay is open.
+
+### Fixed
+- The HUD process could stay after osu! was closed.
+- osu! offered "Update" for maps made with Trainer and Practice and replaced them with another map. Delete maps made by older versions and create them again.
+- A combo break on a short slider was not shown.
+
+## 8.0.0
+
+### Added
+- **Trainer** on the map page: speed 0.5–2.0x, AR, OD, CS and HP, with live stars and pp. The new map goes to osu! as a separate unranked set. With DT, AR and OD can go up to 11.
+- **Autoplay on every map**, also from the overlay. A map that is not installed plays without music.
+- **Themes**: 6 backgrounds, 7 colors and a custom color.
+- **Text size for each panel**: the Aa button, or Ctrl + mouse wheel over a panel.
+- Launcher size: 90–125%.
+- Update archives are signed. The launcher accepts only signed ones.
+
+### Changed
+- Simpler interface: Mistakes moved into Replays, map filters are behind one button, settings are short rows.
+- Shorter texts in the program. The README is in English.
+- Practice maps use OGG instead of WAV. Drum hits stay in time with the notes at 75 and 90%.
+- Big map lists draw about 5 times faster.
+- The launcher uses about a third less memory after start.
+- The sound device closes when nothing plays.
+
+### Fixed
+- A map or a skin could point to a file on a network server, and Windows would send login data there.
+- Any archive named `osu-HUD*.zip` in Downloads was offered as an update.
+- A damaged file could close the whole program.
+- The skill diary could lose plays that ended during a map search.
+- Search still showed "Download" after a map was installed.
+- With two copies of osu!, the HUD could read the wrong folder.
+
+### Removed
+- The Keys panel: KPS and cursor distance.
+
+## 7.0.0
+
+### Added
+- **Practice**: a hard part as a short looped map at 75, 90 and 100% speed.
+- **Skill diary** with weekly progress and check maps.
+- First setup in three steps.
+- Update with one click from an archive in Downloads.
+- Panel presets.
+
+### Changed
+- One Maps panel with three tabs: For you, Search and Pools.
+- Training lists have an order: warm up, work, check.
+- Genres and play styles load much faster, and progress is saved.
+
+## 6.2.0
+
+### Added
+- Pools inside the HUD. They work at once, without restarting osu!.
+- Ctrl + PageDown and Ctrl + PageUp switch pool maps in song select.
+
+### Fixed
+- Last play did not work on short maps.
+
+## 6.1.0
+
+### Added
+- Search by tag, genre, play style and conditions such as `bpm>180`.
+- Instant switch to a map in song select.
+- Background opacity for each panel, 0–100%.
+- Saving map picks to osu! collections.
+- Difficulty slider for map picks.
+- "Start with osu!".
+- Volume control on the Maps page.
+- Replays: save to the osu! folder, open the map page, hide other players in Mistakes.
+- Keys panel with KPS and cursor distance.
+
+### Fixed
+- Weak spots picked maps that did not train the skill.
+
+## 6.0.0
+
+### Added
+- Autoplay with a list of difficulty spikes.
+- Friends and chat.
+- Music by genre in the player.
+- Replays by year, and replay downloads from osu!.
+- Option to ignore map hitsounds.
+- Logo.
+
+### Changed
+- Maps and My maps became one page: All, Installed, Not installed.
+- Mistakes: cards can be skipped, and each one shows the exact moment.
+
+### Fixed
+- Jumpy sliders.
+
+## 5.0.0
+
+### Added
+- Panels can be pinned: Overlay only, Hide in play, Always.
+- Replay export to MP4.
+- Form today after 6 maps, and a warm-up pool based on it.
+- Mistakes page.
+
+### Changed
+- The interface is in English.
+- Replays start muted.
+- New look of the map list.
+
+### Fixed
+- pp in the counter did not match the game after the pp update.
+
+## 4.0.0
+
+First version in this list, written in Rust.
+
+- Overlay in fullscreen, borderless and windowed modes.
+- pp counter, player analysis, session stats and map picks.
+- Movable panels.
+- Launcher with a map library, map pages, a music player and a replay viewer.
+- Map downloads through the browser or osu!direct.
+- Reads osu! memory directly. No other programs are needed.

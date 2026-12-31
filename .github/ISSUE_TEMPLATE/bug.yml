@@ -1,0 +1,33 @@
+name: Something does not work
+description: Report a bug
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How to repeat it
+  - type: input
+    id: version
+    attributes:
+      label: HUD version
+      description: Launcher, Settings, Version
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: My osu! runs in
+      options:
+        - Fullscreen
+        - Borderless or windowed
+  - type: textarea
+    id: log
+    attributes:
+      label: log.txt
+      description: "From %APPDATA%\\osu-hud-rs. Look through it first: it may contain folder names from your computer."
+      render: text
