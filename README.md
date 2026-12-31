@@ -63,4 +63,7 @@ See [BUILD.md](BUILD.md). Changes by version: [CHANGELOG.md](CHANGELOG.md).
 
 Thanks to [asdf-overlay](https://github.com/storycraft/asdf-overlay), [rosu-pp](https://github.com/MaxOhn/rosu-pp) and [egui](https://github.com/emilk/egui). [danser-go](https://github.com/Wieku/danser-go), [osu!lazer](https://github.com/ppy/osu), [tosu](https://github.com/tosuapp/tosu) and rosu-memory-lib helped to understand how the game works.
 
+## Big shoutout to oaoaoaooaooao for playtesting early versions of this application.
+
 Not affiliated with ppy Pty Ltd.
+
