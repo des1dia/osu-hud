@@ -54,6 +54,8 @@ The full guide is in [README.txt](package/README.txt). It is also in the archive
 
 See [BUILD.md](BUILD.md). Changes by version: [CHANGELOG.md](CHANGELOG.md).
 
+## Big shoutout to oaoaoaooaooao for playtesting early versions of this application.
+
 ## License
 
 [MIT](LICENSE). The program also contains libraries with their own licenses. Their texts are in `overlay/THIRD-PARTY.txt` and `NOTICE-fdk-aac.txt` inside the archive, changed copies are listed in [vendor](vendor/README.md).
