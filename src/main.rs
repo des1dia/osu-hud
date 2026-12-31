@@ -38,6 +38,8 @@ mod trends;
 mod player;
 mod session;
 mod skin;
+mod send;
+mod share;
 mod social;
 mod setup;
 #[cfg(test)]
@@ -95,6 +97,7 @@ fn main() -> anyhow::Result<()> {
     });
     let cfg: Config = config::load("config.json");
     let hub = engine::Hub::start(cfg);
+    share::serve();
     let r = match hub.cfg.mode {
         #[cfg(windows)]
         Mode::Inject => inject::run(hub),

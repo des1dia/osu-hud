@@ -40,6 +40,8 @@ pub struct Setup {
     pub update: crate::update::Updater,
     pub again: bool,
     polled: Option<Instant>,
+    /// When we counted the shared replays, and how many there were.
+    shared: (Option<Instant>, usize),
 }
 
 #[derive(Default)]
@@ -164,8 +166,8 @@ fn local(l: &Library) -> Local {
 pub fn own_replays() -> PathBuf {
     config::data_dir().join("replays")
 }
-fn replay_dirs(osu: &Path) -> [PathBuf; 3] {
-    [osu.join("Replays"), osu.join("Data").join("r"), own_replays()]
+fn replay_dirs(osu: &Path) -> [PathBuf; 4] {
+    [osu.join("Replays"), osu.join("Data").join("r"), own_replays(), crate::share::received()]
 }
 fn replays(l: &Library, seen: &mut HashMap<PathBuf, Option<Head>>) -> Vec<Rep> {
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = replay_dirs(&l.dir)
@@ -241,7 +243,7 @@ impl Setup {
         config::save("config.json", &self.cfg);
     }
     pub fn new(ctx: &egui::Context) -> Self {
-        let mut s = Self { cfg: config::load("config.json"), auth: Auth::load(), secret: String::new(), form: false, lib: None, fresh: false, replays: None, years: vec![], scan: None, login: None, error: None, recording: false, running: false, status: None, polled: None, update: Default::default(), again: false };
+        let mut s = Self { cfg: config::load("config.json"), auth: Auth::load(), secret: String::new(), form: false, lib: None, fresh: false, replays: None, years: vec![], scan: None, login: None, error: None, recording: false, running: false, status: None, polled: None, update: Default::default(), again: false, shared: (None, 0) };
         s.scan(ctx);
         s
     }
@@ -434,6 +436,20 @@ impl Setup {
                 if seg(ui, &mut self.cfg.slow_jump, &[(false, "Instantly"), (true, "With a link")]) {
                     self.store();
                 }
+            });
+            section(ui, "Replays for friends");
+            row(ui, "Shared now", &format!("Friends download them while the HUD runs, up to {} days. The data goes through a relay of iroh, encrypted: friends do not see your IP address, the relay does.", crate::share::DAYS), |ui| {
+                // Not on every frame: this looks at the disk.
+                if self.shared.0.is_none_or(|t| t.elapsed().as_secs() > 2) {
+                    self.shared = (Some(std::time::Instant::now()), crate::share::count());
+                }
+                ui.horizontal(|ui| {
+                    ui.label(if self.shared.1 == 0 { "Nothing".to_owned() } else { self.shared.1.to_string() });
+                    if self.shared.1 > 0 && ui.button("Stop sharing").clicked() {
+                        crate::share::stop_all();
+                        self.shared.0 = None;
+                    }
+                });
             });
             section(ui, "Look");
             row(ui, "Theme", "", picker);

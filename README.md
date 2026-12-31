@@ -22,6 +22,8 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. pp cou
 | ![Maps](docs/maps.png) **Maps.** Search like `stars>5 bpm>180 length<2:00`, by artist, mapper, tag, genre and play style | ![Nostalgia](docs/nostalgia.png) **Nostalgia.** Random maps you have not played for months or years |
 | ![Trainer](docs/trainer.png) **Trainer.** A copy of a map with another speed, AR, OD, CS and HP. **Practice** loops a hard part at 75, 90 and 100% speed | ![Replay viewer](docs/replay.png) **Replays.** Your skin, every mistake with its cause, slow motion, loops and MP4 export |
 
+**Send a replay to a friend** in two clicks, right after a play. They get a code in the osu! chat, and their HUD turns it into a Download button.
+
 Also: autoplay of any map before you play it, mistakes that repeat in many replays, a music player with your maps, friends and chat, 6 backgrounds and any accent color.
 
 *The screenshots show made-up maps and players.*
@@ -44,6 +46,7 @@ While you play, the launcher waits in the tray. Trainer and Watch autoplay from 
 - The HUD reads the memory of osu! and never changes it.
 - To open a map, the HUD types its number into the song select search. It never types during a play. You can turn this off in Settings.
 - Windows may show a SmartScreen warning, because the program has no paid code-signing certificate.
+- Replays you send go to your friend through a public relay ([iroh](https://github.com/n0-computer/iroh)), encrypted. Your friend does not see your IP address, the relay does. Without sharing, the HUD talks only to osu! and GitHub.
 - Maps made with Trainer and Practice are unranked.
 - osu!lazer is not supported.
 - Settings and logs are in `%APPDATA%\osu-hud-rs`.

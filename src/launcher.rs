@@ -266,6 +266,8 @@ struct App {
     /// The window about a new version is open. True: do not show it again.
     news: Option<bool>,
     told: String,
+    /// A replay on its way to a friend.
+    send: Option<crate::send::Picker>,
 }
 
 struct AutoAsk {
@@ -327,8 +329,9 @@ pub fn run(mut open: Open) -> anyhow::Result<()> {
         player.mode(prefs.shuffle, prefs.repeat);
         audio.volume(Slot::Player, prefs.player, 0.);
         audio.volume(Slot::Preview, prefs.player, 0.);
-        let mut a = App { audio, player, prefs, songs: Default::default(), find: String::new(), scroll: true, info: None, view: None, opening: None, resume: false, rfind: String::new(), year: None, preview: None, set: Setup::new(&cc.egui_ctx), page: Page::Home, images: Images::new(Arc::new(move || c.request_repaint())), pool: vec![], hot: vec![], found: None, old: Old { key: (1, fastrand::u64(..)), asked: None, busy: false, note: None, web: vec![] }, net: mpsc::channel(), busy: false, net_error: None, range: (0., MAX_STAR), star: Stars::default(), cats: [Cat::Browse; 2], shelf: HashMap::new(), own: Own::All, social: Social::new(), genres: (0, None), genre: None, auto: None, text: String::new(), rev: 0, lists: Default::default(), filters: false, mistakes: false, making: None, after: Open::Nothing, pick: (None, None), styles: Styles::load(), styled: 0, ask: (String::new(), Instant::now(), true), cursor: None, jumper: { let c = cc.egui_ctx.clone(); Jumper::new(move || c.request_repaint()) }, slide: None, fit: comfort(), waiting: HashSet::new(), toast: None, playing: false, checked: None, trends: Trends::new(), tour: None, at: None, filming: false, wizard: new.then_some(0), update_error: None, calls: mpsc::channel(), hidden: false, leaving: false, asking: None, news: None, told: String::new() };
+        let mut a = App { audio, player, prefs, songs: Default::default(), find: String::new(), scroll: true, info: None, view: None, opening: None, resume: false, rfind: String::new(), year: None, preview: None, set: Setup::new(&cc.egui_ctx), page: Page::Home, images: Images::new(Arc::new(move || c.request_repaint())), pool: vec![], hot: vec![], found: None, old: Old { key: (1, fastrand::u64(..)), asked: None, busy: false, note: None, web: vec![] }, net: mpsc::channel(), busy: false, net_error: None, range: (0., MAX_STAR), star: Stars::default(), cats: [Cat::Browse; 2], shelf: HashMap::new(), own: Own::All, social: Social::new(), genres: (0, None), genre: None, auto: None, text: String::new(), rev: 0, lists: Default::default(), filters: false, mistakes: false, making: None, after: Open::Nothing, pick: (None, None), styles: Styles::load(), styled: 0, ask: (String::new(), Instant::now(), true), cursor: None, jumper: { let c = cc.egui_ctx.clone(); Jumper::new(move || c.request_repaint()) }, slide: None, fit: comfort(), waiting: HashSet::new(), toast: None, playing: false, checked: None, trends: Trends::new(), tour: None, at: None, filming: false, wizard: new.then_some(0), update_error: None, calls: mpsc::channel(), hidden: false, leaving: false, asking: None, news: None, told: String::new(), send: None };
         let (tx, c) = (a.calls.0.clone(), cc.egui_ctx.clone());
+        crate::share::serve();
         win::listen(Box::new(move |call| {
             let _ = tx.send(call);
             c.request_repaint();
@@ -496,6 +499,9 @@ impl App {
         }
         if let Some((s, m)) = self.social.found.take() {
             self.show_info(ctx, s, m);
+        }
+        if let Some(f) = self.social.watch.take() {
+            self.open_file(ctx, f);
         }
         self.style_maps(ctx);
         if self.social.genre_count() != self.genres.0 && self.genres.1.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
@@ -783,6 +789,10 @@ impl App {
         match crate::osr::peek(f.clone()) {
             Ok(h) => {
                 let map = self.set.lib.iter().flat_map(|l| &l.sets).flat_map(|s| &s.set.diffs).find(|d| d.md5 == h.md5).and_then(|d| d.file.clone());
+                if map.is_none() && self.social.online() {
+                    self.say("You do not have this map. Looking for it on osu!…");
+                    return self.social.lookup(&h.md5);
+                }
                 self.watch(ctx, f, map);
             }
             Err(e) => self.say(format!("Could not open the replay: {e}")),
@@ -1385,7 +1395,7 @@ impl App {
     fn go(&mut self, ctx: &egui::Context, o: Open) {
         if !matches!(o, Open::Nothing) {
             self.close_view();
-            (self.info, self.asking) = (None, None);
+            (self.info, self.asking, self.send) = (None, None, None);
         }
         match o {
             Open::Replay { replay, map, at } => {
@@ -1408,7 +1418,7 @@ impl App {
         self.stop_preview();
         self.social.poll(ctx, &self.set.auth, false);
         self.images.reset();
-        (self.hidden, self.asking, self.info) = (true, None, None);
+        (self.hidden, self.asking, self.info, self.send) = (true, None, None, None);
         if !win::tray(true, !self.set.cfg.tray_told) {
             // There is no tray: do not lose the window.
             self.hidden = false;
@@ -1844,6 +1854,13 @@ impl App {
                 }
             }
         }
+        if let Some((i, RowAct::Send)) = hit {
+            let (q, ctx) = (list[i], ui.ctx().clone());
+            let mods = mods::name(q.head.mods);
+            let title = format!("{}{}{}", q.title, if q.version.is_empty() { String::new() } else { format!(" [{}]", q.version) }, if mods.is_empty() { mods } else { format!(" +{mods}") });
+            let i = crate::send::Item { file: q.head.path.clone(), title, player: q.head.player.clone(), acc: q.head.acc(), miss: q.head.hits[3] };
+            self.send = Some(crate::send::Picker::new(i, move || ctx.request_repaint()));
+        }
         if let Some((i, RowAct::Open)) = hit {
             let (r, m, md5) = (list[i].head.path.clone(), list[i].file.clone(), list[i].head.md5.clone());
             if m.is_none() && self.social.online() {
@@ -2003,6 +2020,7 @@ pub enum RowAct {
     Open,
     Map,
     Save,
+    Send,
 }
 pub fn rows(ui: &mut Ui, images: &mut Images, list: &[&Rep], tools: bool) -> Option<(usize, RowAct)> {
     const H: f32 = 58.;
@@ -2024,7 +2042,7 @@ pub fn rows(ui: &mut Ui, images: &mut Images, list: &[&Rep], tools: bool) -> Opt
             let mut right = r.max.x - 14.;
             if tools {
                 let saved = h.path.parent().is_some_and(|d| d.ends_with("Replays"));
-                for (t, tip, a, on) in [(if saved { "Folder" } else { "Save" }, if saved { "Show the .osr file" } else { "Save as .osr to the osu! Replays folder" }, RowAct::Save, true), ("Map", "Open the map page", RowAct::Map, ok)] {
+                for (t, tip, a, on) in [(if saved { "Folder" } else { "Save" }, if saved { "Show the .osr file" } else { "Save as .osr to the osu! Replays folder" }, RowAct::Save, true), ("Map", "Open the map page", RowAct::Map, ok), ("Send", "Send to a friend", RowAct::Send, true)] {
                     let b = Rect::from_min_size(pos2(right - 58., y - 14.), vec2(58., 28.));
                     if on {
                         // Drawn by hand: a normal button would shift the next row.
@@ -2093,7 +2111,19 @@ impl eframe::App for App {
         self.poll(&ctx);
         if self.asking.is_some() {
             self.ask_close(&ctx);
-        } else if self.view.is_none() && self.opening.is_none() && self.info.is_none() && self.wizard.is_none() {
+        } else if let Some(mut p) = self.send.take() {
+            let mut close = false;
+            let out = window("send").show(&ctx, |ui| {
+                ui.set_width(430.);
+                ui.label(RichText::new("Send to a friend").font(bold(19.)));
+                cut(ui, &p.item.title, FontId::proportional(13.5), c::dim(), ui.cursor().min, 430.);
+                ui.add_space(24.);
+                close = p.show(ui, &mut self.images, 420.);
+            });
+            if !close && !out.should_close() {
+                self.send = Some(p);
+            }
+        } else if self.view.is_none() && self.opening.is_none() && self.info.is_none() && self.wizard.is_none() && !self.social.offer(&ctx, window) {
             self.show_news(&ctx);
         }
         if export::busy() {

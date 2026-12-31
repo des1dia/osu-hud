@@ -89,7 +89,7 @@ pub enum Io {
     Pools(Option<String>),
     Step(i32),
     Go(usize),
-    Passed { md5: String, map: String },
+    Passed { md5: String, map: String, end: End },
 }
 pub enum Work {
     Analyze,
@@ -328,7 +328,9 @@ pub fn on_data(hub: &Hub, d: feed::Data) {
         }
         if s.session.plays.last().is_some_and(|a| a.end == End::Pass) {
             hub.work(Work::AnalyzeSoon);
-            hub.io(Io::Passed { md5: b.checksum.clone(), map: b.path.clone() });
+            hub.io(Io::Passed { md5: b.checksum.clone(), map: b.path.clone(), end: End::Pass });
+        } else if s.session.plays.last().is_some_and(|a| a.end == End::Fail) {
+            hub.io(Io::Passed { md5: b.checksum.clone(), map: b.path.clone(), end: End::Fail });
         }
     }
     let need = first && s.analysis.is_none() && !s.loading;
@@ -416,10 +418,10 @@ fn disk_loop(hub: &Arc<Hub>, lib: &Mutex<Library>, rx: &mpsc::Receiver<Io>) {
                 }
             }
             Ok(Io::Scan) => (scan, manual) = (true, true),
-            Ok(Io::Passed { md5, map }) => {
+            Ok(Io::Passed { md5, map, end }) => {
                 let l = lib.lock();
                 let file = l.by_md5(&md5).and_then(|m| l.osu_file(m.id, &m.md5)).unwrap_or_else(|| map.into());
-                passed(hub.clone(), l.dir.clone(), md5, file);
+                passed(hub.clone(), l.dir.clone(), md5, file, end);
             }
             Ok(Io::Click { set, id, name, how }) => {
                 let (st, file, dir) = {
@@ -451,20 +453,30 @@ fn disk_loop(hub: &Arc<Hub>, lib: &Mutex<Library>, rx: &mpsc::Receiver<Io>) {
         }
     }
 }
-fn passed(hub: Arc<Hub>, osu: std::path::PathBuf, md5: String, map: std::path::PathBuf) {
+/// Finds the replay of the last play. After a fail osu! writes it only when the player presses F2, so we look longer.
+fn passed(hub: Arc<Hub>, osu: std::path::PathBuf, md5: String, map: std::path::PathBuf, end: End) {
     thread::spawn(move || {
         let from = std::time::SystemTime::now() - Duration::from_secs(8);
         let mut why = "osu! did not write a replay file".to_owned();
         // The folder may hold thousands of files, so look at it less and less often.
-        for wait in [500; 12].into_iter().chain([3000; 6]).chain([8000; 4]) {
+        let plays = hub.state.lock().session.plays.len();
+        for wait in [500; 12].into_iter().chain([3000; 6]).chain(std::iter::repeat_n(8000, if end == End::Fail { 15 } else { 4 })) {
             thread::sleep(Duration::from_millis(wait));
+            if end == End::Fail && hub.state.lock().session.plays.len() != plays {
+                return;
+            }
             let new = [osu.join("Data").join("r"), osu.join("Replays")].iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path()))).filter(|f| f.0 >= from && f.1.extension().is_some_and(|x| x == "osr") && crate::osr::peek(f.1.clone()).is_ok_and(|h| h.mode == 0 && h.md5 == md5)).max();
             let Some((_, f)) = new else { continue };
             // The file may still be growing. Then it fails to parse and we try again.
             match crate::review::last(f, map.clone()) {
-                Ok(l) => {
+                Ok(mut l) => {
                     hub.update(|s| {
-                        if let Some(a) = s.session.plays.iter_mut().rev().find(|a| a.md5 == l.md5 && a.end == End::Pass) {
+                        if end == End::Fail {
+                            // Keep the line that says where the play ended.
+                            let was = s.last.as_ref().filter(|x| x.md5 == l.md5 && x.failed).map(|x| x.advice.clone());
+                            (l.failed, l.advice) = (true, was.map_or(l.advice.clone(), |w| format!("{w} {}", l.advice)));
+                        }
+                        if let Some(a) = s.session.plays.iter_mut().rev().find(|a| a.md5 == l.md5 && a.end == end) {
                             a.causes = Some(l.causes);
                         }
                         // The player may have finished another map by now.
@@ -477,7 +489,9 @@ fn passed(hub: Arc<Hub>, osu: std::path::PathBuf, md5: String, map: std::path::P
                 Err(e) => why = format!("{e:#}"),
             }
         }
-        config::log(&format!("Last play has no replay, showing live data only: {why}"));
+        if end != End::Fail {
+            config::log(&format!("Last play has no replay, showing live data only: {why}"));
+        }
     });
 }
 fn refresh(hub: &Hub, lib: &Mutex<Library>) {

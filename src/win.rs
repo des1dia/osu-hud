@@ -454,6 +454,56 @@ mod imp {
     pub fn trim() {
         let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
     }
+    const SHARE: PCWSTR = w!("Local\\osu-hud-share-on");
+    /// Closes the handle. Windows does the same when the program ends in any way.
+    pub struct Held(HANDLE);
+    unsafe impl Send for Held {}
+    impl Drop for Held {
+        fn drop(&mut self) {
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+    /// Only one of our programs shares replays. The other one gets None and tries again later.
+    pub fn only() -> Option<Lock> {
+        unsafe {
+            let h = Held(CreateMutexW(None, false, w!("Local\\osu-hud-share")).ok()?);
+            matches!(WaitForSingleObject(h.0, 0), WAIT_OBJECT_0 | WAIT_ABANDONED).then(|| Lock(h))
+        }
+    }
+    pub struct Lock(Held);
+    impl Drop for Lock {
+        fn drop(&mut self) {
+            let _ = unsafe { ReleaseMutex(self.0.0) };
+        }
+    }
+    /// Tells the other programs that shared replays can be downloaded now.
+    pub fn share_on() -> Option<Held> {
+        unsafe { CreateEventW(None, true, false, SHARE) }.ok().map(Held)
+    }
+    pub fn share_is_on() -> bool {
+        unsafe { OpenEventW(EVENT_MODIFY_STATE, false, SHARE).map(|h| { let _ = CloseHandle(h); }).is_ok() }
+    }
+    /// The file goes to the clipboard as if it was copied in Explorer.
+    pub fn copy_file(f: &std::path::Path) -> Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::Win32::System::{DataExchange::*, Memory::*, Ole::CF_HDROP};
+        let name: Vec<u16> = f.as_os_str().encode_wide().chain([0, 0]).collect();
+        let head = DROPFILES { pFiles: size_of::<DROPFILES>() as u32, fWide: true.into(), ..Default::default() };
+        unsafe {
+            let m = GlobalAlloc(GMEM_MOVEABLE, size_of::<DROPFILES>() + name.len() * 2)?;
+            let p = GlobalLock(m) as *mut u8;
+            anyhow::ensure!(!p.is_null(), "no memory");
+            p.cast::<DROPFILES>().write_unaligned(head);
+            p.add(size_of::<DROPFILES>()).copy_from_nonoverlapping(name.as_ptr().cast(), name.len() * 2);
+            let _ = GlobalUnlock(m);
+            // Another program may hold the clipboard for a moment.
+            let open = (0..10).any(|_| OpenClipboard(None).is_ok() || { std::thread::sleep(std::time::Duration::from_millis(30)); false });
+            anyhow::ensure!(open, "another program uses the clipboard");
+            let r = EmptyClipboard().and_then(|_| SetClipboardData(CF_HDROP.0 as u32, Some(HANDLE(m.0))).map(|_| ()));
+            let _ = CloseClipboard();
+            Ok(r?)
+        }
+    }
     const LAUNCHER: PCWSTR = w!("Local\\osu-hud-launcher");
     pub fn launcher_mark() {
         let _ = unsafe { CreateEventW(None, true, false, LAUNCHER) };
@@ -509,6 +559,25 @@ mod imp {
     pub fn front() {}
     pub fn launcher_open() -> bool {
         false
+    }
+    static SHARING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    pub struct Held;
+    impl Drop for Held {
+        fn drop(&mut self) {}
+    }
+    pub fn only() -> Option<Held> {
+        Some(Held)
+    }
+    pub fn share_on() -> Option<Held> {
+        SHARING.store(true, std::sync::atomic::Ordering::Relaxed);
+        Some(Held)
+    }
+    pub fn share_is_on() -> bool {
+        SHARING.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    pub fn copy_file(f: &std::path::Path) -> Result<()> {
+        eprintln!("copy {}", f.display());
+        Ok(())
     }
     pub fn protect(_: &[u8]) -> Result<Vec<u8>> {
         anyhow::bail!("Encryption works on Windows only")

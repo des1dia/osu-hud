@@ -31,7 +31,7 @@ A fork needs its own `src/repo.txt` and its own key.
 - Replays against real results: `HUD_PAIRS=<folder with .osr and .osu> cargo test real_pairs -- --nocapture`. Of 115 replays from open repositories 88 match exactly, 18 more differ by 1-2 notes.
 - Autoplay, trainer, practice and picks on real maps: `HUD_MAPS=<folder with .osu> cargo test --release -- --nocapture`.
 - A whole practice or trainer set: `HUD_OSZ=<map> HUD_OUT=<file> cargo test whole`.
-- `--features demo`: `HUD_OSU`, `HUD_WS` and `HUD_GITHUB` replace the website addresses.
+- `--features demo`: `HUD_OSU`, `HUD_WS` and `HUD_GITHUB` replace the website addresses, `HUD_RELAY` replaces the relay for replays (`iroh-relay --dev`).
 
 # Where things come from
 

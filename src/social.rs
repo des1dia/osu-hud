@@ -1,6 +1,7 @@
 //! Friends and chat.
 use crate::{
     api::{Api, Http, f},
+    share::{Code, Loads, State},
     config::{self, Auth},
     images::{self, Images, Job},
     theme::*,
@@ -90,7 +91,7 @@ enum Ev {
     Note(String),
 }
 
-fn unix() -> i64 {
+pub fn unix() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 pub fn time(s: &str) -> Option<i64> {
@@ -119,6 +120,11 @@ fn msgs(v: &Value) -> Vec<Msg> {
     v.as_array().into_iter().flatten().filter_map(|m| msg(m, &[])).collect()
 }
 
+pub fn friends(api: &mut Api) -> anyhow::Result<Vec<Person>> {
+    let v = api.get("friends")?;
+    Ok(v.as_array().into_iter().flatten().filter_map(|x| person(if x["target"].is_object() { &x["target"] } else { x })).collect())
+}
+
 struct Net {
     api: Api,
     tx: mpsc::Sender<Ev>,
@@ -135,8 +141,7 @@ impl Net {
         (self.wake)();
     }
     fn people(&mut self) -> anyhow::Result<()> {
-        let v = self.api.get("friends")?;
-        let l = v.as_array().into_iter().flatten().filter_map(|x| person(if x["target"].is_object() { &x["target"] } else { x })).collect();
+        let l = friends(&mut self.api)?;
         self.say(Ev::People(l));
         Ok(())
     }
@@ -214,6 +219,22 @@ impl Net {
             self.note(id, &l);
             self.say(Ev::Msgs(k, None, l, true));
             self.read(id);
+        }
+        Ok(())
+    }
+    /// Messages that came while the HUD was closed, from friends who have sent or taken replays before. For others osu! gives no list.
+    fn missed(&mut self) -> anyhow::Result<()> {
+        for u in crate::share::known().into_iter().rev().take(10) {
+            let c = self.api.call("POST", "chat/channels", json!({"type": "PM", "target_id": u}))?;
+            let Some(id) = c["channel_id"].as_i64() else { continue };
+            let read = c["current_user_attributes"]["last_read_id"].as_i64().or(c["last_read_id"].as_i64()).unwrap_or(0);
+            if c["last_message_id"].as_i64().unwrap_or(0) <= read {
+                continue;
+            }
+            let l: Vec<Msg> = msgs(&self.api.get(&format!("chat/channels/{id}/messages?limit=50"))?).into_iter().filter(|m| m.id > read).collect();
+            self.ids.insert(Room::Pm(u), id);
+            self.note(id, &l);
+            self.say(Ev::Msgs(Room::Pm(u), Self::info(&c), l, true));
         }
         Ok(())
     }
@@ -440,6 +461,9 @@ fn work(auth: Auth, rx: mpsc::Receiver<Cmd>, tx: mpsc::Sender<Ev>, wake: Box<dyn
                 if first {
                     greeted = true;
                     n.channels()?;
+                    if let Err(e) = n.missed() {
+                        config::log(&format!("Missed messages: {e}"));
+                    }
                 }
                 anyhow::Ok(())
             })();
@@ -511,10 +535,23 @@ pub struct Social {
     pub years: HashMap<i32, u32>,
     pub got: Option<(usize, usize)>,
     pub found: Option<(crate::web::Set, i32)>,
+    loads: Loads,
+    /// Replays that friends have just sent. The launcher asks about them one by one.
+    offers: VecDeque<Offer>,
+    /// The player wants to watch this replay.
+    pub watch: Option<std::path::PathBuf>,
 }
+struct Offer {
+    from: i64,
+    name: String,
+    what: String,
+    code: Code,
+}
+/// Codes that the player has already been asked about.
+const ASKED: &str = "replay-offers.json";
 impl Social {
     pub fn new() -> Self {
-        Self { tx: None, rx: None, stop: Default::default(), who: Who::default(), social: false, me: 0, people: None, channels: vec![], chats: HashMap::new(), order: vec![], cur: None, tab: Tab::Friends, find: String::new(), live: false, error: None, focus: false, genres: crate::genre::load(), asked: 0, years: HashMap::new(), got: None, found: None }
+        Self { tx: None, rx: None, stop: Default::default(), who: Who::default(), social: false, me: 0, people: None, channels: vec![], chats: HashMap::new(), order: vec![], cur: None, tab: Tab::Friends, find: String::new(), live: false, error: None, focus: false, genres: crate::genre::load(), asked: 0, years: HashMap::new(), got: None, found: None, loads: Loads::default(), offers: VecDeque::new(), watch: None }
     }
     pub fn poll(&mut self, ctx: &egui::Context, auth: &Auth, visible: bool) -> Option<String> {
         let who = Who { refresh: !auth.refresh.is_empty(), scope: auth.scope.clone() };
@@ -551,6 +588,15 @@ impl Social {
                 Ev::Msgs(k, info, l, now) => {
                     let mine = self.me;
                     let seen = visible && self.cur == Some(k);
+                    let friend = |id: i64| self.people.iter().flatten().any(|p| p.id == id);
+                    if let Room::Pm(u) = k && now && !seen && friend(u) {
+                        let old: Vec<String> = config::load(ASKED);
+                        for m in l.iter().filter(|m| m.from == u) {
+                            if let Some((what, code)) = Code::find(&m.text) && !old.contains(&code.key()) && !self.offers.iter().any(|o| o.code == code) {
+                                self.offers.push_back(Offer { from: u, name: m.name.clone(), what: what.trim_start_matches("Replay: ").to_owned(), code });
+                            }
+                        }
+                    }
                     let c = self.chat(k);
                     if let Some((n, a, lim)) = info {
                         (c.name, c.avatar, c.limit) = (n, a, lim);
@@ -569,7 +615,10 @@ impl Social {
                     if let Some(m) = last.filter(|m| now && m.from != mine && !seen) {
                         c.unread += 1;
                         if matches!(k, Room::Pm(_)) {
-                            note = Some(format!("{}: {}", m.name, m.text.chars().take(80).collect::<String>()));
+                            note = match Code::find(&m.text) {
+                                Some(_) => Some(format!("{} sent you a replay", m.name)),
+                                None => Some(format!("{}: {}", m.name, m.text.chars().take(80).collect::<String>())),
+                            };
                         }
                     }
                 }
@@ -760,12 +809,45 @@ impl Social {
             self.pick(k, &n, &a);
         }
     }
+    /// A window about a replay from a friend. False: there is nothing to ask.
+    pub fn offer(&mut self, ctx: &egui::Context, window: impl Fn(&str) -> egui::Modal) -> bool {
+        let Some(o) = self.offers.front() else { return false };
+        let mut close = false;
+        let out = window("offer").show(ctx, |ui| {
+            ui.set_width(400.);
+            ui.label(RichText::new(format!("{} sent you a replay", o.name)).font(bold(19.)));
+            ui.add_space(2.);
+            ui.label(&o.what);
+            ui.add_space(10.);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 34.;
+                if let Some(f) = buttons(ui, &mut self.loads, &o.code, o.from, true) {
+                    (self.watch, close) = (Some(f), true);
+                }
+                if ui.button(if self.loads.state(&o.code).is_some() { "Close" } else { "Not now" }).clicked() {
+                    close = true;
+                }
+            });
+            ui.add_space(6.);
+            ui.label(RichText::new("It also stays in your chat, on the Friends page.").size(12.5).color(c::dim()));
+        });
+        if close || out.should_close() {
+            let mut l: Vec<String> = config::load(ASKED);
+            l.push(o.code.key());
+            let extra = l.len().saturating_sub(200);
+            l.drain(..extra);
+            config::save(ASKED, &l);
+            self.offers.pop_front();
+        }
+        true
+    }
     fn talk(&mut self, ui: &mut Ui, images: &mut Images, k: Room) {
         let me = self.me;
         let who = if let Room::Pm(u) = k { self.people.iter().flatten().find(|p| p.id == u).cloned() } else { None };
         let about = if let Room::Ch(c) = k { self.channels.iter().find(|x| x.id == c).map(|c| c.about.clone()) } else { None };
         let focus = std::mem::take(&mut self.focus);
         let mut cmd = None;
+        let (loads, mut watch) = (&mut self.loads, None);
         let Some(c) = self.chats.get_mut(&k) else { return };
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.), Sense::hover());
         let mut x = r.min.x;
@@ -835,7 +917,10 @@ impl Social {
                     }
                     ui.horizontal_top(|ui| {
                         ui.add_space(38. - ui.spacing().item_spacing.x);
-                        ui.vertical(|ui| line(ui, m));
+                        ui.vertical(|ui| match Code::find(&m.text) {
+                            Some((what, code)) => watch = card(ui, loads, what, &code, m, m.from == me).or(watch.take()),
+                            None => line(ui, m),
+                        });
                     });
                     last = Some(m);
                 }
@@ -857,6 +942,7 @@ impl Social {
             c.sending = true;
             cmd = Some(Cmd::Send(k, c.draft.trim().to_owned()));
         }
+        self.watch = watch.or(self.watch.take());
         if let Some(x) = cmd {
             if matches!(x, Cmd::Leave(_)) {
                 self.cur = None;
@@ -867,7 +953,7 @@ impl Social {
         }
     }
 }
-fn ago(s: i64) -> String {
+pub fn ago(s: i64) -> String {
     let n = |v: i64, w: &str| format!("Seen {v} {w}{} ago", if v == 1 { "" } else { "s" });
     match s.max(0) {
         s if s < 3600 => n((s / 60).max(1), "minute"),
@@ -875,7 +961,7 @@ fn ago(s: i64) -> String {
         s => n(s / 86400, "day"),
     }
 }
-fn face(ui: &Ui, images: &mut Images, r: Rect, name: &str, url: &str) {
+pub fn face(ui: &Ui, images: &mut Images, r: Rect, name: &str, url: &str) {
     let h = r.width() / 2.;
     ui.painter().circle_filled(r.center(), h, c::hover());
     let img = if url.is_empty() { None } else { images.get(&format!("face{url}"), || Job::avatar(url)) };
@@ -951,6 +1037,70 @@ fn bits(t: &str) -> Vec<Bit> {
         out.push(Bit::Text(plain));
     }
     out
+}
+/// A message with the code of a replay.
+fn card(ui: &mut Ui, loads: &mut Loads, what: &str, code: &Code, m: &Msg, mine: bool) -> Option<std::path::PathBuf> {
+    let mut out = None;
+    ui.add_space(3.);
+    egui::Frame::new().fill(c::raise()).corner_radius(8.).inner_margin(egui::Margin::symmetric(12, 9)).show(ui, |ui| {
+        ui.set_max_width(460.);
+        // The card has the color of a normal button.
+        ui.visuals_mut().widgets.inactive.weak_bg_fill = c::line();
+        ui.label(RichText::new(if mine { "You sent a replay" } else { "Replay" }).font(bold(12.5)).color(c::accent()));
+        let what = what.trim_start_matches("Replay: ");
+        if !what.is_empty() {
+            ui.label(what);
+        }
+        ui.add_space(3.);
+        if mine {
+            let left = crate::share::DAYS as i64 - (unix() - m.at) / 86400;
+            let t = if left > 0 { format!("Your friend can download it while your HUD runs, {left} more day{}.", if left == 1 { "" } else { "s" }) } else { "It is no longer shared.".into() };
+            ui.label(RichText::new(t).size(12.5).color(c::dim()));
+        } else {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 30.;
+                out = buttons(ui, loads, code, m.from, false);
+            });
+        }
+    });
+    ui.add_space(3.);
+    out
+}
+/// Download, then watch. Gives the file to watch.
+fn buttons(ui: &mut Ui, loads: &mut Loads, code: &Code, from: i64, big: bool) -> Option<std::path::PathBuf> {
+    let go = |ui: &mut Ui, t: &str| if big { crate::ui::main_button(ui, t, true) } else { ui.add(egui::Button::new(RichText::new(t).font(bold(14.)).color(c::on_accent())).fill(c::accent())).clicked() };
+    let mut start = false;
+    match loads.state(code) {
+        None => start = go(ui, "Download"),
+        Some(s @ (State::Calling | State::Working)) => {
+            ui.spinner();
+            ui.label(RichText::new(if s == State::Working { "Downloading…" } else { "Looking for your friend's HUD…" }).color(c::dim()));
+        }
+        Some(State::Gone) => _ = ui.label(RichText::new("This replay is no longer shared").color(c::dim())),
+        Some(State::Waiting) => {
+            ui.label(RichText::new("Your friend's HUD is off. Waiting for it…").color(c::amber()));
+            if ui.button("Stop").clicked() {
+                loads.stop(code);
+            }
+        }
+        Some(State::Done(f)) => {
+            if go(ui, "Watch") {
+                return Some(f);
+            }
+            if ui.button("Folder").clicked() {
+                win::reveal(&f);
+            }
+        }
+        Some(State::Failed(e)) => {
+            ui.label(RichText::new(e).color(c::red()));
+            start = ui.button("Try again").clicked();
+        }
+    }
+    if start {
+        let ctx = ui.ctx().clone();
+        loads.start(code, from, move || ctx.request_repaint());
+    }
+    None
 }
 fn line(ui: &mut Ui, m: &Msg) {
     let col = if m.action { c::amber() } else { c::text() };

@@ -1,5 +1,17 @@
 # Changelog
 
+## 8.3.0
+
+### Added
+- **Send a replay to a friend.** Overlay: Session, "Last play", "Send to friend". Launcher: Replays, "Send". Your friend gets a message in the osu! chat with a code that starts with `#osu-hud/`. Their HUD turns it into a Download button, then Watch.
+- The replay goes from your computer to theirs through a relay ([iroh](https://github.com/n0-computer/iroh)), encrypted. Friends do not see your IP address, the relay does. Nothing is connected while you share nothing.
+- A code works for 14 days while your HUD runs, the tray is enough. If your HUD is off, the friend's HUD waits and tries again. Settings, "Shared now" stops sharing.
+- "Copy file" in the same list: paste the replay into Discord with Ctrl + V.
+- **Replays of failed plays** in "Last play": press F2 on the fail screen of osu!, and the HUD finds the file.
+
+### Fixed
+- In a replay of a failed play, the notes after the end were counted as misses.
+
 ## 8.2.0
 
 ### Added

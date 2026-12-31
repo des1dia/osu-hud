@@ -36,7 +36,8 @@ OVERLAY PANELS
                Pools: Ctrl + PageDown and Ctrl + PageUp in song select switch maps
   Session      Session: your form today, after 6 maps
                Multiplayer matches count too. No health left at the end is a fail
-               Last play: accuracy, UR and mistakes right after a map
+               Last play: accuracy, UR and mistakes right after a map. "Send to friend"
+               After a fail, press F2 on the fail screen: osu! saves the replay, the HUD finds it
                Progress: skills by week and check maps
   Current map  pp for 95-100%, Watch autoplay, Trainer, Practice
 
@@ -59,6 +60,19 @@ LAUNCHER
 
   Search understands words and conditions:
     stars>5  ar>=9  od<9  cs=4  bpm>180  length<2:00  artist=camellia  creator=...  tag=...
+
+
+REPLAYS FOR FRIENDS
+  Send:     overlay, Session, "Last play", "Send to friend". Or launcher, Replays, "Send".
+  Receive:  the message in the osu! chat has a code: #osu-hud/... The launcher shows a window, and
+            the chat on the Friends page shows "Download", then "Watch". You need the same map.
+  Both need sign-in with chat. Those who do not have the HUD only see the text.
+  "Copy file" is for Discord and others: paste it with Ctrl + V.
+  The code works for 14 days while the HUD of the sender runs, the tray is enough. If it is off, the
+  other HUD waits and tries again. Settings, "Shared now", "Stop sharing" takes everything back.
+  The data goes through a public relay of iroh (n0.computer), encrypted. The relay sees both IP
+  addresses, but not the replay. Friends do not see your IP address. Everyone who has the code can
+  download the replay.
 
 
 NOSTALGIA
@@ -112,11 +126,13 @@ GOOD TO KNOW
   "Start with osu!" adds a small process to Windows startup. It waits for osu! and always stays in
   Task Manager. Turn it off before you move or delete osu-hud.exe.
   osu! allows chat only to an OAuth application of your own account. The guide is in Settings.
+  The HUD talks only to osu!, to GitHub for updates and, when you share or download a replay, to the
+  relays and the address service of iroh.
   Data, log.txt and log-old.txt of the start before: %APPDATA%\osu-hud-rs
 
 
 CREDITS
-  asdf-overlay (MIT/Apache-2.0), egui, rosu-pp, rosu-map, lzma-rs, ed25519-compact (MIT),
+  asdf-overlay, iroh (MIT/Apache-2.0), egui, rosu-pp, rosu-map, lzma-rs, ed25519-compact (MIT),
   cpal (Apache-2.0), tungstenite (MIT/Apache-2.0), symphonia (MPL-2.0), vorbis_rs, libvorbis and
   libogg (BSD-3-Clause), openh264 (BSD-2-Clause), a Third-Party Modified Version of the Fraunhofer
   FDK AAC Codec Library for Android (own license, see NOTICE-fdk-aac.txt).

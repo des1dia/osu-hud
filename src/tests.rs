@@ -221,3 +221,16 @@ fn windows() {
     wm.resize(vec2(1280., 720.));
     assert!(wm.wins.iter().all(|w| w.rect.min.x >= 0. && w.rect.min.y <= 720. - 32.));
 }
+#[test]
+fn a_fail_ends_early() {
+    let text: String = (0..20).map(|i| format!("256,192,{},1,0,0:0:0:0:\n", 1000 + i * 500)).collect();
+    let map = format!("osu file format v14\n\n[General]\nMode: 0\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,500,4,2,0,50,1,0\n\n[HitObjects]\n{text}");
+    let left = |end: i64| {
+        let mut m = crate::judge::Map::load(map.as_bytes(), 0).unwrap();
+        let f: Vec<_> = (0..=end / 10).map(|i| crate::osr::Frame { t: i * 10, x: 0., y: 0., keys: 0 }).collect();
+        crate::review::fit(&mut m, &f);
+        m.objs.len()
+    };
+    // The last note is at 10.5 s. A replay may stop a little earlier than the map.
+    assert_eq!([left(11_000), left(10_000), left(5_300), left(500)], [20, 20, 9, 20]);
+}

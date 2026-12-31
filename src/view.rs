@@ -50,6 +50,8 @@ pub enum Play {
 pub fn load(play: Play, map: PathBuf, osu: PathBuf, prefs: Prefs) -> Result<Loaded> {
     let raw = std::fs::read(&map).context("cannot read the map file")?;
     let auto = matches!(play, Play::Auto(_));
+    // The play ended before the map did.
+    let mut cut = false;
     let (head, frames, m, j) = match play {
         Play::Replay(replay) => {
             let b = std::fs::read(&replay).context("cannot read the replay file")?;
@@ -58,7 +60,10 @@ pub fn load(play: Play, map: PathBuf, osu: PathBuf, prefs: Prefs) -> Result<Load
                 anyhow::bail!("the viewer supports osu!standard only");
             }
             let frames = osr::frames(&b, &head)?;
-            let m = Map::load(&raw, head.mods)?;
+            let mut m = Map::load(&raw, head.mods)?;
+            let all = m.objs.len();
+            crate::review::fit(&mut m, &frames);
+            cut = m.objs.len() < all;
             let j = judge::judge(&m, &frames, head.version);
             (head, frames, m, j)
         }
@@ -79,7 +84,7 @@ pub fn load(play: Play, map: PathBuf, osu: PathBuf, prefs: Prefs) -> Result<Load
     };
     let bg = safe(&m.background).and_then(|f| std::fs::read(f).ok()).and_then(|b| images::decode(&b, 1600));
     let last = m.objs.iter().map(|o| o.end()).fold(0., f64::max);
-    let end = if frames.last().is_some_and(|f| (f.t as f64) < last - 1000.) { frames.last().unwrap().t as f64 + 300. } else { last + 1500. };
+    let end = if cut || frames.last().is_some_and(|f| (f.t as f64) < last - 1000.) { frames.last().unwrap().t as f64 + 300. } else { last + 1500. };
     let start = (m.objs[0].t - m.preempt - 600.).min(0.);
     let (title, version) = names(&raw);
     let e: Vec<f32> = j.errors.iter().map(|e| e.1).collect();

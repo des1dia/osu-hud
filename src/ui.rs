@@ -48,6 +48,7 @@ enum Act {
     Look(Preset),
     /// Open the launcher with these arguments.
     Launcher(Vec<String>),
+    Send(crate::send::Item),
 }
 #[derive(Clone, Copy)]
 enum Preset {
@@ -104,6 +105,8 @@ pub struct Hud {
     toasts: Vec<(String, Kind, Instant)>,
     save_at: Option<Instant>,
     was_menu: bool,
+    /// The list of friends for the last replay is open.
+    send: Option<crate::send::Picker>,
 }
 fn signed(v: f32) -> String {
     format!("{}{v:.0}", if v > 0. { "+" } else { "" })
@@ -215,7 +218,7 @@ impl Hud {
         let toasts = vec![(format!("Overlay ready. Press {hot}"), Kind::Ok, Instant::now())];
         let h = hub.clone();
         let images = Images::new(Arc::new(move || h.wake()));
-        Self { hub, images, wm, layout, q: Query { goal: Goal::Today, class: None, pool: Pool::All, round: 0, shift: None, focus: None }, asked: false, detail: None, find: Search::default(), old: (1, fastrand::u64(..)), tab: MapTab::You, adjust: false, play_tab: PlayTab::Session, seen: 0, toasts, save_at: None, was_menu: false }
+        Self { hub, images, wm, layout, q: Query { goal: Goal::Today, class: None, pool: Pool::All, round: 0, shift: None, focus: None }, asked: false, detail: None, find: Search::default(), old: (1, fastrand::u64(..)), tab: MapTab::You, adjust: false, play_tab: PlayTab::Session, seen: 0, toasts, save_at: None, was_menu: false, send: None }
     }
     pub fn scale(&self) -> f32 {
         self.layout.scale
@@ -278,7 +281,7 @@ impl Hud {
                 });
             });
             let hot = hub.cfg.hotkey.text();
-            let (tab, pop) = (&mut self.play_tab, self.wm.pop);
+            let (tab, pop, send) = (&mut self.play_tab, self.wm.pop, &mut self.send);
             self.wm.show(ctx, 3, menu, op, |ui| {
                 if menu {
                     tabs(ui, tab, &[(PlayTab::Session, "Session"), (PlayTab::Last, "Last play"), (PlayTab::Progress, "Progress")]);
@@ -286,7 +289,18 @@ impl Hud {
                 let tab = if pop && !menu { PlayTab::Last } else { *tab };
                 ui.push_id(tab as u8, |ui| match tab {
                     PlayTab::Session => scroll(ui, |ui| session(ui, s, time, &mut acts)),
-                    PlayTab::Last => last(ui, s, menu, &hot, &mut acts),
+                    PlayTab::Last => match send {
+                        Some(p) if menu => {
+                            let at = ui.cursor().min;
+                            cut(ui, &format!("Send: {}", p.item.title), bold(15.), c::text(), at, ui.available_width() - 4.);
+                            ui.add_space(26.);
+                            let h = ui.available_height();
+                            if p.show(ui, images, h) {
+                                *send = None;
+                            }
+                        }
+                        _ => last(ui, s, menu, &hot, &mut acts),
+                    },
                     PlayTab::Progress => scroll(ui, |ui| progress(ui, &s.training)),
                 });
             });
@@ -329,6 +343,10 @@ impl Hud {
                 Act::More => hub.find_more(),
                 Act::Old => hub.old(self.old.0, self.old.1),
                 Act::Practice(map, at) => hub.practice(map.into(), at),
+                Act::Send(i) => {
+                    let hub = hub.clone();
+                    self.send = Some(crate::send::Picker::new(i, move || hub.wake()));
+                }
                 Act::Look(p) => self.preset(p, screen),
                 Act::Save | Act::Start => {
                     let name = hub.update(|s| {
@@ -1517,12 +1535,19 @@ fn last(ui: &mut Ui, s: &State, menu: bool, hot: &str, acts: &mut Vec<Act>) {
             }
         }
     });
-    if l.replay.is_none() {
-        dim(ui, "No replay yet, so only live data");
-    } else if menu {
-        if main_button(ui, "Watch replay", true) {
-            acts.extend(watch(l, None));
-        }
+    let Some(file) = &l.replay else {
+        return dim(ui, if l.failed { "To keep the replay, press F2 on the fail screen" } else { "No replay yet, so only live data" });
+    };
+    if menu {
+        ui.horizontal(|ui| {
+            if main_button(ui, "Watch replay", true) {
+                acts.extend(watch(l, None));
+            }
+            if ui.add(egui::Button::new(RichText::new("Send to friend").font(bold(14.))).min_size(vec2(0., 30.))).clicked() {
+                let player = crate::osr::peek(file.clone()).map(|h| h.player).unwrap_or_default();
+                acts.push(Act::Send(crate::send::Item { file: file.clone(), title: l.title.clone(), player, acc: l.acc, miss: l.misses }));
+            }
+        });
     } else {
         dim(ui, format!("{hot}, then click a mistake to watch it"));
     }

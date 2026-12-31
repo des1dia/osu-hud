@@ -13,9 +13,18 @@ pub fn study(replay: &Path, map: &Path) -> Result<(osr::Head, Map, Judged)> {
     let h = osr::head(&b)?;
     anyhow::ensure!(h.mode == 0, "osu!standard only");
     let f = osr::frames(&b, &h)?;
-    let m = Map::load(&std::fs::read(map).context("cannot read the map file")?, h.mods)?;
+    let mut m = Map::load(&std::fs::read(map).context("cannot read the map file")?, h.mods)?;
+    fit(&mut m, &f);
     let j = judge::judge(&m, &f, h.version);
     Ok((h, m, j))
+}
+/// The replay of a fail ends in the middle of the map. The notes after that are not misses.
+pub fn fit(m: &mut Map, f: &[osr::Frame]) {
+    let end = f.last().map_or(0., |f| f.t as f64);
+    let done = m.objs.iter().map(|o| o.end()).fold(0., f64::max) <= end + 1000.;
+    if !done && m.objs[0].t < end {
+        m.objs.retain(|o| o.t + m.win[2] as f64 <= end);
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -365,6 +374,8 @@ pub struct Last {
     pub advice: String,
     pub causes: (u32, u32),
     pub md5: String,
+    pub failed: bool,
+    pub misses: u32,
 }
 /// From the counters seen during play. The causes of misses stay unknown.
 pub fn live(a: &crate::session::Attempt, map: PathBuf) -> Last {
@@ -385,7 +396,7 @@ pub fn live(a: &crate::session::Attempt, map: PathBuf) -> Last {
         if miss.len() == 1 { "1 miss.".into() } else { format!("{} misses, spread over the map.", miss.len()) }
     };
     let m = if a.mods == 0 { String::new() } else { format!(" +{}", mods::name(a.mods)) };
-    Last { replay: None, map, title: format!("{} [{}]{m}", a.title, a.version), acc: a.acc, ur: a.ur, mean: a.mean, strip: a.trace.iter().map(|x| ((x.0 / end).clamp(0., 1.), x.1)).collect(), list: miss.iter().map(|t| (*t as f64, t / 1000. / rate, true, String::new())).collect(), advice, causes: (0, 0), md5: a.md5.clone() }
+    Last { replay: None, map, title: format!("{} [{}]{m}", a.title, a.version), acc: a.acc, ur: a.ur, mean: a.mean, strip: a.trace.iter().map(|x| ((x.0 / end).clamp(0., 1.), x.1)).collect(), list: miss.iter().map(|t| (*t as f64, t / 1000. / rate, true, String::new())).collect(), advice, causes: (0, 0), md5: a.md5.clone(), failed, misses: miss.len() as u32 }
 }
 pub fn last(replay: PathBuf, map: PathBuf) -> Result<Last> {
     let (h, m, j) = study(&replay, &map)?;
@@ -407,7 +418,7 @@ pub fn last(replay: PathBuf, map: PathBuf) -> Result<Last> {
     };
     let raw = String::from_utf8_lossy(&std::fs::read(&map)?).into_owned();
     let get = |k: &str| raw.lines().find_map(|l| l.strip_prefix(k)).unwrap_or_default().trim().to_owned();
-    Ok(Last { title: format!("{} [{}]{}", get("Title:"), get("Version:"), if h.mods == 0 { String::new() } else { format!(" +{}", mods::name(h.mods)) }), acc: h.acc(), ur: s.all.ur(), mean: s.all.mean(), strip, list, advice, causes: (s.cause[0], s.cause[1] + s.cause[2] + s.cause[4]), md5: h.md5, replay: Some(replay), map })
+    Ok(Last { title: format!("{} [{}]{}", get("Title:"), get("Version:"), if h.mods == 0 { String::new() } else { format!(" +{}", mods::name(h.mods)) }), acc: h.acc(), ur: s.all.ur(), mean: s.all.mean(), strip, list, advice, causes: (s.cause[0], s.cause[1] + s.cause[2] + s.cause[4]), md5: h.md5, replay: Some(replay), map, failed: false, misses: h.hits[3] })
 }
 
 #[cfg(test)]

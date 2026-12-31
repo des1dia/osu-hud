@@ -1,0 +1,444 @@
+//! A replay goes from one player to another without a server for files.
+//! The sender keeps a copy for two weeks and gives it to those who know the code. The code travels in a chat message.
+//! Both sides have no direct (IP) transport at all: they only talk to a relay, so nobody sees the address of the other.
+//! The relay passes encrypted data and cannot read it.
+use crate::{config, osr, win};
+use anyhow::{Context, Result, anyhow, ensure};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, endpoint::{ConnectionError, Incoming, presets}};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+/// The HUD looks for this in chat messages. The code comes right after it.
+pub const TAG: &str = "#osu-hud/";
+const ALPN: &[u8] = b"osu-hud/replay/1";
+/// A replay of an hour is smaller than this.
+const LIMIT: usize = 2 << 20;
+pub const DAYS: u64 = 14;
+/// Why the sender closes the connection: the code is unknown or too old.
+const GONE: u32 = 2;
+
+const ABC: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+fn encode(b: &[u8]) -> String {
+    let (mut s, mut acc, mut n) = (String::new(), 0u32, 0);
+    for x in b {
+        acc = acc << 8 | *x as u32;
+        n += 8;
+        while n >= 5 {
+            n -= 5;
+            s.push(ABC[(acc >> n & 31) as usize] as char);
+        }
+    }
+    if n > 0 {
+        s.push(ABC[(acc << (5 - n) & 31) as usize] as char);
+    }
+    s
+}
+fn decode(s: &str) -> Option<Vec<u8>> {
+    let (mut o, mut acc, mut n) = (vec![], 0u32, 0);
+    for c in s.bytes() {
+        acc = acc << 5 | ABC.iter().position(|x| *x == c.to_ascii_lowercase())? as u32;
+        n += 5;
+        if n >= 8 {
+            n -= 8;
+            o.push((acc >> n) as u8);
+        }
+    }
+    Some(o)
+}
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Whom to call, through which relay, and the password of one replay.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Code {
+    relay: u8,
+    id: [u8; 32],
+    pass: [u8; 16],
+}
+impl Code {
+    const LEN: usize = 82;
+    fn sum(b: &[u8]) -> [u8; 2] {
+        b.iter().fold(7u16, |a, x| a.wrapping_mul(31).wrapping_add(*x as u16)).to_le_bytes()
+    }
+    pub fn text(&self) -> String {
+        let mut b = vec![self.relay];
+        b.extend(self.id);
+        b.extend(self.pass);
+        b.extend(Self::sum(&b));
+        encode(&b)
+    }
+    fn read(s: &str) -> Option<Self> {
+        let b = decode(s).filter(|b| b.len() == 51)?;
+        (Self::sum(&b[..49]) == b[49..]).then(|| Self { relay: b[0], id: b[1..33].try_into().unwrap(), pass: b[33..49].try_into().unwrap() })
+    }
+    /// The code in a chat message and the text before it.
+    pub fn find(t: &str) -> Option<(&str, Self)> {
+        let (before, after) = t.split_once(TAG)?;
+        Some((before.trim(), Self::read(after.get(..Self::LEN)?)?))
+    }
+    /// The same for every copy of the message, and nobody can call us with it.
+    pub fn key(&self) -> String {
+        hex(&self.pass)
+    }
+}
+/// The chat message. Those who do not have the HUD see what it is.
+pub fn message(title: &str, acc: f32, miss: u32, code: &Code) -> String {
+    let title: String = title.split_whitespace().collect::<Vec<_>>().join(" ").replace('#', "").chars().take(150).collect();
+    let home = crate::update::repo().map(|r| format!(" (for osu! HUD, github.com/{r})")).unwrap_or_default();
+    let miss = match miss {
+        0 => "no misses".to_owned(),
+        1 => "1 miss".to_owned(),
+        n => format!("{n} misses"),
+    };
+    format!("Replay: {title}, {acc:.2}%, {miss} {TAG}{}{home}", code.text())
+}
+
+fn dir() -> PathBuf {
+    config::data_dir().join("shares")
+}
+/// Replays from friends. The list in the launcher shows them too.
+pub fn received() -> PathBuf {
+    config::data_dir().join("received")
+}
+/// Replays that can still be downloaded: the password, the player it was sent to, the file.
+fn active() -> Vec<(String, i64, PathBuf)> {
+    let mut out = vec![];
+    for e in fs::read_dir(dir()).into_iter().flatten().flatten() {
+        let p = e.path();
+        let Some((pass, to)) = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".osr")?.split_once('-')).map(|(a, b)| (a.to_owned(), b.parse().unwrap_or(0))) else { continue };
+        let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|t| t.as_secs() > DAYS * 86400);
+        if old {
+            let _ = fs::remove_file(p);
+        } else {
+            out.push((pass, to, p));
+        }
+    }
+    out
+}
+pub fn count() -> usize {
+    active().len()
+}
+pub fn stop_all() {
+    active().iter().for_each(|x| _ = fs::remove_file(&x.2));
+}
+
+/// Players who have the HUD: we know it after the first replay.
+pub fn known() -> Vec<i64> {
+    config::load("hud-friends.json")
+}
+fn meet(id: i64) {
+    let mut l = known();
+    if id > 0 && !l.contains(&id) {
+        l.push(id);
+        config::save("hud-friends.json", &l);
+    }
+}
+
+/// The address of this HUD for others. Encrypted by Windows, like the sign-in.
+fn secret() -> Result<SecretKey> {
+    let f = config::data_dir().join("share.key");
+    let old = fs::read(&f).ok().and_then(|b| if cfg!(windows) { win::unprotect(&b) } else { Some(b) }).and_then(|b| <[u8; 32]>::try_from(b).ok());
+    if let Some(k) = old {
+        return Ok(SecretKey::from_bytes(&k));
+    }
+    let k = SecretKey::generate();
+    let b = k.to_bytes().to_vec();
+    fs::create_dir_all(config::data_dir())?;
+    fs::write(&f, if cfg!(windows) { win::protect(&b)? } else { b })?;
+    Ok(k)
+}
+fn mode() -> RelayMode {
+    #[cfg(feature = "demo")]
+    if let Some(u) = std::env::var("HUD_RELAY").ok().and_then(|u| u.parse::<RelayUrl>().ok()) {
+        return RelayMode::custom([u]);
+    }
+    RelayMode::Default
+}
+/// The order is the same for everyone.
+fn relays() -> Vec<RelayUrl> {
+    let mut l: Vec<RelayUrl> = mode().relay_map().urls::<Vec<_>>();
+    l.sort();
+    l
+}
+async fn endpoint(key: SecretKey) -> Result<Endpoint> {
+    let b = Endpoint::builder(presets::N0).relay_mode(mode()).secret_key(key);
+    #[cfg(feature = "demo")]
+    let b = if std::env::var_os("HUD_RELAY").is_some() { b.clear_address_lookup() } else { b };
+    // The important line. Without IP transports there is no address to show, and nobody can connect directly.
+    let e = b.clear_ip_transports().alpns(vec![ALPN.to_vec()]).bind().await.map_err(|e| anyhow!("{e:#}"))?;
+    if tokio::time::timeout(Duration::from_secs(20), e.online()).await.is_err() {
+        e.close().await;
+        anyhow::bail!("the relay does not answer");
+    }
+    Ok(e)
+}
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_current_thread().enable_all().build()?)
+}
+
+/// Gives shared replays to friends while this program runs. The launcher and the overlay both call it, one of them does the work.
+pub fn serve() {
+    std::thread::spawn(|| {
+        loop {
+            // Nothing is shared: no connection at all.
+            if count() == 0 {
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+            let Some(_one) = win::only() else {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            };
+            if let Err(e) = runtime().and_then(|r| r.block_on(host())) {
+                config::log(&format!("Sharing: {e:#}"));
+                std::thread::sleep(Duration::from_secs(10));
+            }
+        }
+    });
+}
+async fn host() -> Result<()> {
+    let e = endpoint(secret()?).await?;
+    let (free, all) = (Arc::new(tokio::sync::Semaphore::new(4)), relays());
+    let (mut on, mut at) = (None, None);
+    loop {
+        let now = e.addr().relay_urls().next().and_then(|r| all.iter().position(|x| x == r));
+        if at != Some(now) {
+            at = Some(now);
+            config::save("share-relay.json", &now.map_or(255, |i| i as u8));
+        }
+        on.get_or_insert_with(win::share_on);
+        tokio::select! {
+            i = e.accept() => {
+                let Some(i) = i else { break };
+                // Too many at once: the friend tries again by itself.
+                let Ok(p) = free.clone().try_acquire_owned() else { i.refuse(); continue };
+                tokio::spawn(async move {
+                    let _ = tokio::time::timeout(Duration::from_secs(60), give(i)).await;
+                    drop(p);
+                });
+            }
+            () = tokio::time::sleep(Duration::from_secs(5)) => {
+                if count() == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    drop(on);
+    e.close().await;
+    Ok(())
+}
+async fn give(i: Incoming) -> Result<()> {
+    let c = i.await?;
+    let (mut tx, mut rx) = c.accept_bi().await?;
+    let mut pass = [0; 16];
+    rx.read_exact(&mut pass).await?;
+    let pass = hex(&pass);
+    let Some((to, b)) = active().into_iter().find(|x| x.0 == pass).and_then(|x| Some((x.1, fs::read(x.2).ok()?))) else {
+        c.close(GONE.into(), b"gone");
+        return Ok(());
+    };
+    tx.write_all(&b).await?;
+    tx.finish()?;
+    // The other side closes the connection when it has everything.
+    if matches!(c.closed().await, ConnectionError::ApplicationClosed(x) if x.error_code == 0u32.into()) {
+        meet(to);
+    }
+    Ok(())
+}
+
+/// Makes a replay available for one player. Waits until the relay is ready, so that the code works at once.
+pub fn offer(file: &Path, to: i64) -> Result<Code> {
+    let b = fs::read(file).context("the replay file cannot be read")?;
+    osr::head(&b)?;
+    ensure!(b.len() <= LIMIT, "this replay is too long to send");
+    let (key, pass) = (secret()?, SecretKey::generate().to_bytes());
+    let pass: [u8; 16] = pass[..16].try_into().unwrap();
+    fs::create_dir_all(dir())?;
+    let f = dir().join(format!("{}-{to}.osr", hex(&pass)));
+    let tmp = f.with_extension("tmp");
+    fs::write(&tmp, b)?;
+    fs::rename(tmp, &f)?;
+    for _ in 0..125 {
+        if win::share_is_on() {
+            let relay = fs::read(config::data_dir().join("share-relay.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(255);
+            return Ok(Code { relay, id: *key.public().as_bytes(), pass });
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = fs::remove_file(f);
+    Err(anyhow!("No connection to the relay. Copy the file and send it another way."))
+}
+/// Takes a replay back, for example when the message was not sent.
+pub fn cancel(code: &Code) {
+    let pass = code.key();
+    active().iter().filter(|x| x.0 == pass).for_each(|x| _ = fs::remove_file(&x.2));
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum State {
+    /// Looking for the friend's HUD.
+    Calling,
+    Working,
+    /// The friend's HUD is off. We try again from time to time.
+    Waiting,
+    Done(PathBuf),
+    /// The friend has stopped sharing it, or it is too old.
+    Gone,
+    Failed(String),
+}
+type Job = Arc<(parking_lot::Mutex<State>, AtomicBool)>;
+/// Downloads of this launcher.
+#[derive(Default)]
+pub struct Loads(HashMap<String, Job>);
+fn place(key: &str) -> PathBuf {
+    received().join(format!("{key}.osr"))
+}
+impl Loads {
+    pub fn state(&mut self, c: &Code) -> Option<State> {
+        let key = c.key();
+        if let Some(j) = self.0.get(&key) {
+            return Some(j.0.lock().clone());
+        }
+        // It was downloaded before. Remember it: the chat asks on every frame.
+        let f = place(&key);
+        if f.exists() {
+            self.0.insert(key, Arc::new((parking_lot::Mutex::new(State::Done(f.clone())), AtomicBool::new(false))));
+            return Some(State::Done(f));
+        }
+        None
+    }
+    pub fn stop(&mut self, c: &Code) {
+        if let Some(j) = self.0.remove(&c.key()) {
+            j.1.store(true, Ordering::Relaxed);
+        }
+    }
+    pub fn start(&mut self, c: &Code, from: i64, wake: impl Fn() + Send + 'static) {
+        self.stop(c);
+        let job: Job = Arc::new((parking_lot::Mutex::new(State::Calling), AtomicBool::new(false)));
+        self.0.insert(c.key(), job.clone());
+        let c = c.clone();
+        std::thread::spawn(move || {
+            let set = |s| {
+                *job.0.lock() = s;
+                wake();
+            };
+            let off = || job.1.load(Ordering::Relaxed);
+            let mut wait = 20;
+            while !off() {
+                let r = runtime().map_err(Miss::Other).and_then(|r| r.block_on(fetch(&c, || set(State::Working))));
+                match r {
+                    Ok(b) => {
+                        let f = place(&c.key());
+                        let r = fs::create_dir_all(received()).and_then(|_| fs::write(&f, b));
+                        meet(from);
+                        return set(r.map_or_else(|e| State::Failed(format!("The replay was not saved: {e}")), |_| State::Done(f)));
+                    }
+                    Err(Miss::Away) => set(State::Waiting),
+                    Err(Miss::Gone) => return set(State::Gone),
+                    Err(Miss::Other(e)) => return set(State::Failed(format!("{e:#}"))),
+                }
+                for _ in 0..wait * 2 {
+                    if off() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                wait = (wait * 2).min(120);
+            }
+        });
+    }
+}
+#[derive(Debug)]
+enum Miss {
+    Away,
+    Gone,
+    Other(anyhow::Error),
+}
+impl<E: Into<anyhow::Error>> From<E> for Miss {
+    fn from(e: E) -> Self {
+        Self::Other(e.into())
+    }
+}
+async fn fetch(c: &Code, found: impl Fn()) -> Result<Vec<u8>, Miss> {
+    // A new address every time: nothing connects one download with another.
+    let e = endpoint(SecretKey::generate()).await?;
+    let r = get(&e, c, found).await;
+    e.close().await;
+    r
+}
+async fn get(e: &Endpoint, c: &Code, found: impl Fn()) -> Result<Vec<u8>, Miss> {
+    let (id, all) = (EndpointId::from_bytes(&c.id)?, relays());
+    // First the relay from the code. The friend may be on another one by now, so then ask all of them.
+    let one = all.get(c.relay as usize).map(|r| EndpointAddr::new(id).with_relay_url(r.clone()));
+    let any = all.iter().fold(EndpointAddr::new(id), |a, r| a.with_relay_url(r.clone()));
+    let mut conn = None;
+    for (a, s) in one.into_iter().map(|a| (a, 8)).chain([(any, 10)]) {
+        if let Ok(Ok(c)) = tokio::time::timeout(Duration::from_secs(s), e.connect(a, ALPN)).await {
+            conn = Some(c);
+            break;
+        }
+    }
+    let conn = conn.ok_or(Miss::Away)?;
+    found();
+    let talk = async {
+        let (mut tx, mut rx) = conn.open_bi().await?;
+        tx.write_all(&c.pass).await?;
+        tx.finish()?;
+        anyhow::Ok(rx.read_to_end(LIMIT).await?)
+    };
+    let b = match tokio::time::timeout(Duration::from_secs(60), talk).await {
+        Ok(Ok(b)) => b,
+        _ if matches!(conn.close_reason(), Some(ConnectionError::ApplicationClosed(x)) if x.error_code == GONE.into()) => return Err(Miss::Gone),
+        _ => return Err(Miss::Away),
+    };
+    conn.close(0u32.into(), b"done");
+    check(&b).context("This is not a replay, so it was not saved")?;
+    Ok(b)
+}
+/// Everything that comes from the other side must be a replay from start to end.
+fn check(b: &[u8]) -> Result<()> {
+    let h = osr::head(b)?;
+    ensure!(h.mode == 0, "osu!standard only");
+    osr::frames(b, &h).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn code() -> Code {
+        Code { relay: 3, id: std::array::from_fn(|i| i as u8 * 7), pass: [0xa5; 16] }
+    }
+    #[test]
+    fn codes() {
+        let (c, t) = (code(), code().text());
+        assert_eq!((t.len(), Code::read(&t).as_ref()), (Code::LEN, Some(&c)));
+        let m = message("A  #1 song\n[Hard]", 98.7654, 1, &c);
+        assert!(m.starts_with("Replay: A 1 song [Hard], 98.77%, 1 miss #osu-hud/am") && m.len() < 300, "{m}");
+        assert_eq!(Code::find(&m), Some(("Replay: A 1 song [Hard], 98.77%, 1 miss", c.clone())));
+        assert_eq!(Code::find(&format!("{TAG}{}", t.to_uppercase())), Some(("", c.clone())));
+        assert!(message(&"я".repeat(600), 100., 0, &c).chars().count() < 400, "chat takes 450 characters");
+        let bad = t.replacen(&t[20..21], if &t[20..21] == "a" { "b" } else { "a" }, 1);
+        for x in [format!("{TAG}{bad}"), format!("{TAG}{}", &t[..81]), t.clone(), format!("{TAG}{}", "я".repeat(82)), TAG.into(), String::new()] {
+            assert_eq!(Code::find(&x), None, "{x}");
+        }
+    }
+    #[test]
+    fn takes_only_replays() {
+        let h = osr::Head { version: 20250101, md5: "abc".into(), player: "Игрок".into(), ..Default::default() };
+        let f = [osr::Frame { t: 10, x: 1., y: 2., keys: 0 }, osr::Frame { t: 26, x: 5., y: 6., keys: 5 }];
+        let b = osr::tests::build(&h, &f);
+        assert!(check(&b).is_ok());
+        assert!(check(&osr::tests::build(&osr::Head { mode: 3, ..h.clone() }, &f)).is_err());
+        assert!([&b[..b.len() / 2], b"MZ\x90\0\x03\0\0\0", b"", &b[..20]].iter().all(|b| check(b).is_err()));
+    }
+}
