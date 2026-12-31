@@ -54,12 +54,13 @@ The full guide is in [README.txt](package/README.txt). It is also in the archive
 
 See [BUILD.md](BUILD.md). Changes by version: [CHANGELOG.md](CHANGELOG.md).
 
-## Big shoutout to oaoaoaooaooao for playtesting early versions of this application.
-
 ## License
 
 [MIT](LICENSE). The program also contains libraries with their own licenses. Their texts are in `overlay/THIRD-PARTY.txt` and `NOTICE-fdk-aac.txt` inside the archive, changed copies are listed in [vendor](vendor/README.md).
 
 Thanks to [asdf-overlay](https://github.com/storycraft/asdf-overlay), [rosu-pp](https://github.com/MaxOhn/rosu-pp) and [egui](https://github.com/emilk/egui). [danser-go](https://github.com/Wieku/danser-go), [osu!lazer](https://github.com/ppy/osu), [tosu](https://github.com/tosuapp/tosu) and rosu-memory-lib helped to understand how the game works.
 
+## Big shoutout to oaoaoaooaooao for playtesting early versions of this application.
+
 Not affiliated with ppy Pty Ltd.
+
