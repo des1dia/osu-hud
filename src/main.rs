@@ -6,6 +6,7 @@ mod auto;
 mod collections;
 mod config;
 mod desktop;
+mod ends;
 mod engine;
 mod export;
 mod feed;

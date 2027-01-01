@@ -129,17 +129,53 @@ pub struct WinLayout {
 fn one() -> f32 {
     1.
 }
+/// What the pp counter shows besides the pp of the play.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Counter {
+    pub fc: bool,
+    pub ss: bool,
+    pub ur: bool,
+    pub acc: bool,
+    /// 100s and 50s.
+    pub hits: bool,
+    pub miss: bool,
+    /// Before a map: pp for 95, 97, 99 and 100%.
+    pub before: [bool; 4],
+}
+impl Default for Counter {
+    fn default() -> Self {
+        Self { fc: true, ss: true, ur: true, acc: true, hits: true, miss: true, before: [true, false, false, true] }
+    }
+}
+impl Counter {
+    /// The parts of a play, in the order of the switches.
+    pub fn parts(&mut self) -> [(&'static str, &mut bool); 6] {
+        [("FC", &mut self.fc), ("SS", &mut self.ss), ("UR", &mut self.ur), ("Accuracy", &mut self.acc), ("100s, 50s", &mut self.hits), ("Misses", &mut self.miss)]
+    }
+    pub const LEVELS: [(&'static str, [bool; 6]); 3] = [("Only pp", [false; 6]), ("Short", [true, false, false, true, false, true]), ("Full", [true; 6])];
+    pub fn level(&mut self) -> Option<usize> {
+        let now = self.parts().map(|p| *p.1);
+        Self::LEVELS.iter().position(|l| l.1 == now)
+    }
+    pub fn set_level(&mut self, i: usize) {
+        for ((_, v), on) in self.parts().into_iter().zip(Self::LEVELS[i].1) {
+            *v = on;
+        }
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
     pub opacity: f32,
     pub scale: f32,
     pub pop: bool,
+    pub counter: Counter,
     pub wins: BTreeMap<String, WinLayout>,
 }
 impl Default for Layout {
     fn default() -> Self {
-        Self { opacity: 1., scale: 1., pop: true, wins: BTreeMap::new() }
+        Self { opacity: 1., scale: 1., pop: true, counter: Counter::default(), wins: BTreeMap::new() }
     }
 }
 

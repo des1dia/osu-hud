@@ -5,6 +5,7 @@ use crate::{
     api::{Api, Http},
     audio::{Audio, Slot, Track},
     config::{self, Get},
+    ends::{Hold, Line},
     export,
     images::{self, Images, Job},
     info::{Ask as InfoAsk, Info},
@@ -79,54 +80,23 @@ impl Cat {
     }
 }
 const MAX_STAR: f32 = 10.;
+/// Stars that the hand is moving. The lists follow when it stops for a moment.
 struct Stars {
-    lo: f32,
-    hi: f32,
-    hold: Option<(bool, f32)>,
+    ends: (f32, f32),
+    held: bool,
     since: f64,
 }
 impl Default for Stars {
     fn default() -> Self {
-        Self { lo: 0., hi: MAX_STAR, hold: None, since: 0. }
+        Self { ends: (0., MAX_STAR), held: false, since: 0. }
     }
 }
 impl Stars {
-    const GAP: f32 = 0.6;
-    fn nearest(&self, v: f32) -> bool {
-        (v - self.hi).abs() < (v - self.lo).abs()
-    }
-    /// Grabbing a handle does not move it. A click elsewhere brings the nearest one.
-    fn grab(&mut self, v: f32, reach: f32) {
-        let hi = self.nearest(v);
-        let off = v - if hi { self.hi } else { self.lo };
-        self.hold = Some((hi, if off.abs() <= reach { off } else { 0. }));
-    }
-    fn drag(&mut self, v: f32) -> bool {
-        let Some((hi, off)) = self.hold else { return false };
-        let (v, old) = (v - off, (self.lo, self.hi));
-        if hi { self.hi = v.clamp(self.lo + Self::GAP, MAX_STAR) } else { self.lo = v.clamp(0., self.hi - Self::GAP) }
-        old != (self.lo, self.hi)
-    }
+    const LINE: Line = Line { min: 0., max: MAX_STAR, step: 0., gap: 0.6, both: false };
     fn range(&self) -> (f32, f32) {
         let r = |v: f32| (v * 10.).round() / 10.;
-        (r(self.lo), r(self.hi))
+        (r(self.ends.0), r(self.ends.1))
     }
-}
-#[test]
-fn stars_slider() {
-    let mut s = Stars::default();
-    s.grab(0.2, 0.3);
-    assert!(!s.drag(0.2), "a handle does not jump when grabbed");
-    s.drag(4.5);
-    assert_eq!(s.range(), (4.3, 10.));
-    s.drag(50.);
-    assert_eq!(s.range(), (9.4, 10.), "stopped by the other handle");
-    s.drag(-5.);
-    s.grab(7., 0.3);
-    s.drag(7.);
-    assert_eq!(s.range(), (0., 7.));
-    s.drag(-3.);
-    assert_eq!(s.range(), (0., 0.6));
 }
 /// A map in one of the lists. Lists are kept between frames, so they hold numbers, not links.
 #[derive(Clone, Copy)]
@@ -1185,31 +1155,27 @@ impl App {
     fn star_slider(&mut self, ui: &mut Ui) {
         let (r, _) = ui.allocate_exact_size(vec2(390., 32.), Sense::hover());
         let b = Rect::from_min_max(pos2(r.min.x + 52., r.center().y - 4.), pos2(r.max.x - 58., r.center().y + 4.));
-        let e = ui.interact(b.expand2(vec2(12., 12.)), egui::Id::new("stars"), Sense::click_and_drag());
         let scale = b.width() / MAX_STAR;
-        let (press, now) = ui.input(|i| (i.pointer.primary_pressed(), i.time));
-        if let Some(q) = e.interact_pointer_pos().filter(|_| e.is_pointer_button_down_on()) {
-            let v = (q.x - b.min.x) / scale;
-            if press || self.star.hold.is_none() {
-                self.star.grab(v, 11. / scale);
-                self.star.since = now;
-            }
-            if self.star.drag(v) {
-                self.star.since = now;
-            }
+        let now = ui.input(|i| i.time);
+        let (e, ends, hold) = Stars::LINE.show(ui, egui::Id::new("stars"), b, self.star.ends);
+        let held = e.is_pointer_button_down_on() || (self.star.held && ui.input(|i| i.pointer.primary_down()));
+        if ends != self.star.ends || (held && !self.star.held) {
+            (self.star.ends, self.star.since) = (ends, now);
+        }
+        if held {
             if now - self.star.since > 0.3 {
                 self.range = self.star.range();
             } else {
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
             }
-        } else if self.star.hold.take().is_some() {
+        } else if self.star.held || self.star.range() != self.range {
             self.range = self.star.range();
-            (self.star.lo, self.star.hi) = self.range;
+            self.star.ends = self.range;
         }
+        self.star.held = held;
         let shown = self.star.range();
         let at = |v: f32| b.min.x + scale * v;
-        let near = e.hover_pos().map(|q| self.star.nearest((q.x - b.min.x) / scale));
-        if near.is_some() || self.star.hold.is_some() {
+        if hold.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
         let p = ui.painter();
@@ -1229,17 +1195,16 @@ impl App {
             }
             p.add(Shape::mesh(m));
         };
-        bar(0., self.star.lo, 0.22);
-        bar(self.star.lo, self.star.hi, 1.);
-        bar(self.star.hi, MAX_STAR, 0.22);
+        bar(0., self.star.ends.0, 0.22);
+        bar(self.star.ends.0, self.star.ends.1, 1.);
+        bar(self.star.ends.1, MAX_STAR, 0.22);
         if let Some(c) = self.fit {
             let q = pos2(at(c.min(MAX_STAR)), b.min.y - 5.);
             p.add(Shape::convex_polygon(vec![q, q + vec2(-4., -6.), q + vec2(4., -6.)], c::text(), Stroke::NONE));
         }
-        for (hi, v) in [(false, self.star.lo), (true, self.star.hi)] {
-            let held = self.star.hold.is_some_and(|h| h.0 == hi);
-            let hot = held || (self.star.hold.is_none() && near == Some(hi));
-            p.circle(pos2(at(v), b.center().y), if hot { 9. } else { 8. }, if held { c::accent() } else { c::ink() }, Stroke::new(2.5, c::text()));
+        let ends = [(self.star.ends.0, matches!(hold, Some(Hold::Low(_) | Hold::Any(_)))), (self.star.ends.1, matches!(hold, Some(Hold::High(_) | Hold::Any(_))))];
+        for (v, hot) in ends {
+            p.circle(pos2(at(v), b.center().y), if hot { 9. } else { 8. }, if held && hot { c::accent() } else { c::ink() }, Stroke::new(2.5, c::text()));
         }
         let label = |v: f32| if v >= MAX_STAR { "any★".to_owned() } else { format!("{v:.1}★") };
         put(p, r.left_center(), Align2::LEFT_CENTER, &label(shown.0), num(13.5), c::text());
@@ -1687,7 +1652,7 @@ impl App {
                 self.star_slider(ui);
                 egui::ComboBox::from_id_salt("genre").width(112.).height(420.).selected_text(crate::find::genre_name(self.pick.0)).show_ui(ui, |ui| crate::find::genres(ui, &mut self.pick.0));
                 egui::ComboBox::from_id_salt("style").width(124.).height(420.).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).truncate().selected_text(if self.pick.1 == 0 { "Any style".into() } else { Style::names(self.pick.1) }).show_ui(ui, |ui| crate::find::styles(ui, &mut self.pick.1));
-                if (self.pick != (None, 0) || self.range != (0., MAX_STAR)) && self.star.hold.is_none() && ui.button("Reset").clicked() {
+                if (self.pick != (None, 0) || self.range != (0., MAX_STAR)) && !self.star.held && ui.button("Reset").clicked() {
                     (self.star, self.range, self.pick) = (Stars::default(), (0., MAX_STAR), (None, 0));
                 }
                 if !mine && ui.add_enabled(!self.busy, egui::Button::new("Reload")).on_hover_text("Ask the osu! website for new maps").clicked() {

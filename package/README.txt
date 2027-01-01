@@ -23,9 +23,10 @@ START
 
 OVERLAY PANELS
   Title bar buttons:
-    Aa    text size and background of this panel. Ctrl + mouse wheel over a panel also works
+    Aa    text size and background of this panel. Ctrl + mouse wheel over a panel also works.
+          On the pp counter: what to show during a map and before it. Its text grows with the panel
     pin   when to show it: Overlay only, Hide in play, Always
-  Panels (button at the bottom): presets, visibility, background, size of everything, theme.
+  Panels (button at the bottom): presets, visibility, pp counter, background, size, theme.
   Hold Alt while dragging a panel to turn off snapping.
   Lists scroll with the wheel, the bar on the right, arrows, PageUp and PageDown. Or hold the left
   button and drag, like on a phone.

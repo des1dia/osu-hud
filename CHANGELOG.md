@@ -1,5 +1,13 @@
 # Changelog
 
+## 8.4.1
+
+### Added
+- **The pp counter shows what you want.** During a map: Only pp, Short, Full, or your own choice of FC, SS, UR, accuracy, 100s and 50s, misses. Before a map: pp for 95, 97, 99 and 100%. The settings are behind the Aa button of the counter and in Panels. With less text the numbers are larger.
+
+### Fixed
+- Sliders with two ends in the filters: after moving one end, a press on the other moved the first one to the mouse. The end that a press will take is now larger.
+
 ## 8.4.0
 
 ### Added

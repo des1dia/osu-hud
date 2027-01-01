@@ -2,6 +2,7 @@
 use crate::{
     analyzer::{Analysis, Skill, Skills},
     config,
+    ends::{Hold, Line},
     engine::State,
     find::Style,
     form,
@@ -656,45 +657,22 @@ fn slider(ui: &mut Ui, f: Field, v: &mut Option<(f32, f32)>, auto: Option<(f32, 
     let y = r.center().y;
     ui.painter().text(pos2(r.min.x + 2., y), Align2::LEFT_CENTER, f.name(), FontId::proportional(14.), if v.is_some() { c::text() } else { c::dim() });
     let t = Rect::from_min_max(pos2(r.min.x + 66., y - 3.), pos2(r.max.x - 134., y + 3.));
-    let e = ui.interact(t.expand2(vec2(12., 13.)), ui.id().with(("range", f as u8)), Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
     let at = |v: f32| t.min.x + t.width() * ((v - lo) / (hi - lo)).clamp(0., 1.);
-    let (mut a, mut b) = v.or(auto).unwrap_or((lo, hi));
-    let mut moved = false;
-    #[derive(Clone, Copy)]
-    enum Grab {
-        Low,
-        High,
-        Both(f32),
-    }
-    if let Some(p) = e.interact_pointer_pos() {
-        let val = |x: f32| lo + (hi - lo) * (x - t.min.x) / t.width();
-        let round = |v: f32| ((v / step).round() * step).clamp(lo, hi);
-        let grab = ui.data(|d| d.get_temp::<Grab>(e.id)).filter(|_| !e.drag_started() && !e.clicked()).unwrap_or_else(|| {
-            let from = ui.input(|i| i.pointer.press_origin()).map_or(p, |o| ui.ctx().layer_transform_from_global(ui.layer_id()).map_or(o, |t| t * o));
-            let (l, h) = ((from.x - at(a)).abs(), (from.x - at(b)).abs());
-            if l > 14. && h > 14. && from.x > at(a) && from.x < at(b) && e.drag_started() && (a > lo || b < hi) { Grab::Both(val(from.x) - a) } else if l < h || (l == h && from.x < at(a)) { Grab::Low } else { Grab::High }
-        });
-        ui.data_mut(|d| d.insert_temp(e.id, grab));
-        let was = (a, b);
-        match grab {
-            Grab::Low => a = round(val(p.x)).min(b - step),
-            Grab::High => b = round(val(p.x)).max(a + step),
-            Grab::Both(d) => {
-                let w = b - a;
-                a = round(val(p.x) - d).min(hi - w);
-                b = a + w;
-            }
-        }
-        moved = (a, b) != was;
-    }
+    let line = Line { min: lo, max: hi, step, gap: step, both: true };
+    let was = v.or(auto.map(|(a, b)| ((a / step).round() * step, (b / step).round() * step))).unwrap_or((lo, hi));
+    let (e, (a, b), hold) = line.show(ui, ui.id().with(("range", f as u8)), t, was);
+    let moved = (a, b) != was;
+    e.on_hover_cursor(CursorIcon::PointingHand);
     let own = v.is_some() || moved;
     // Nothing chosen: quiet, so that the filters in use stand out.
     let (col, knob) = if own { (c::accent(), c::text()) } else if auto.is_some() { (c::bar(), c::dim()) } else { (c::hover(), c::bar()) };
     let p = ui.painter();
     p.rect_filled(t, 3., c::raise());
     p.rect_filled(Rect::from_min_max(pos2(at(a), t.min.y), pos2(at(b), t.max.y)), 3., col);
-    for x in [at(a), at(b)] {
-        p.circle(pos2(x, y), if e.hovered() || e.dragged() { 8.5 } else { 7.5 }, if e.hovered() || e.dragged() { c::text() } else { knob }, Stroke::new(2.5, if own { c::accent() } else { c::ink() }));
+    // Only what a press takes, or has taken, lights up.
+    let hot = [matches!(hold, Some(Hold::Low(_) | Hold::Both(_) | Hold::Any(_))), matches!(hold, Some(Hold::High(_) | Hold::Both(_) | Hold::Any(_)))];
+    for (x, hot) in [at(a), at(b)].into_iter().zip(hot) {
+        p.circle(pos2(x, y), if hot { 9. } else { 7.5 }, if hot { c::text() } else { knob }, Stroke::new(2.5, if own || (hot && ui.input(|i| i.pointer.primary_down())) { c::accent() } else { c::ink() }));
     }
     let text = if own || auto.is_some() { f.text((a, b)) } else { "Any".into() };
     let end = r.max.x - 24.;

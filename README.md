@@ -8,7 +8,7 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. pp cou
 
 ## Overlay: Shift + Tab in the game
 
-- pp counter during a play, and pp for 95–100% before it
+- pp counter during a play, and pp for 95–100% before it. You choose what it shows
 - Strong and weak skills, lost pp and plays worth a retry
 - Map picks for one goal: training, weak spots, farm, warm-up or challenge. Filters: skills, mods, stars, length, BPM, AR, OD, CS
 - Labels on every map: what it trains and why it was picked

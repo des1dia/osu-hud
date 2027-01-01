@@ -1,6 +1,6 @@
 //! Windows inside the overlay: move, resize, collapse, maximize, pin, snap.
 use crate::{
-    config::{Layout, WinLayout},
+    config::{Counter, Layout, WinLayout},
     theme::*,
 };
 use egui::{Area, Color32, Context, CursorIcon, Id, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
@@ -54,6 +54,7 @@ pub struct Wm {
     pub dirty: bool,
     pub playing: bool,
     pub pop: bool,
+    pub counter: Counter,
 }
 pub fn full(screen: Vec2) -> Rect {
     Rect::from_min_size(Pos2::ZERO, screen - vec2(0., 70.))
@@ -118,7 +119,7 @@ pub fn list<R>(ui: &mut Ui, area: egui::ScrollArea, f: impl FnOnce(&mut Ui) -> R
 
 impl Wm {
     pub fn new(wins: Vec<Win>, screen: Vec2, saved: &Layout) -> Self {
-        let mut wm = Self { wins, screen, dirty: false, playing: false, pop: false };
+        let mut wm = Self { wins, screen, dirty: false, playing: false, pop: false, counter: saved.counter };
         for w in &mut wm.wins {
             if let Some(l) = saved.wins.get(w.id) {
                 let size = vec2(l.w, l.h);
@@ -229,6 +230,9 @@ impl Wm {
                 }
             });
             ui.label(egui::RichText::new("Or Ctrl + mouse wheel over the panel").size(12.).color(c::dim()));
+            ui.add_space(4.);
+        } else {
+            self.dirty |= crate::ui::counter(ui, &mut self.counter);
             ui.add_space(4.);
         }
         ui.label(egui::RichText::new("Background").font(bold(13.)));
@@ -369,7 +373,7 @@ impl Wm {
                 }
             }
             if k == 0 {
-                let e = resp.on_hover_text("Text size and background");
+                let e = resp.on_hover_text(if self.wins[i].zooms() { "Text size and background" } else { "What to show, and background" });
                 egui::Popup::menu(&e).gap(4.).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.sizes(ui, i));
                 continue;
             }

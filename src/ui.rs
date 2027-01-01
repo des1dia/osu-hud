@@ -2,7 +2,7 @@
 use crate::{
     form::{self, MAPS, Mood, PARTS},
     analyzer::{Aim, Analysis, HighAr, LowAr, Skill, Speed, Stamina},
-    config::{self, Get, Layout},
+    config::{self, Counter, Get, Layout},
     engine::{Hub, Io, Kind, State, Work},
     maps::Maps,
     mods::Class,
@@ -238,7 +238,11 @@ impl Hud {
                     self.play_tab = PlayTab::Last;
                 }
             }
-            self.wm.show(ctx, 0, menu, op, |ui| pp(ui, s));
+            // Nothing to show before a map: no empty box either.
+            let cnt = self.wm.counter;
+            if menu || !s.game || s.tick.live || cnt.before.contains(&true) {
+                self.wm.show(ctx, 0, menu, op, |ui| pp(ui, s, &cnt));
+            }
             let det = &mut self.detail;
             self.wm.show(ctx, 1, menu, op, |ui| scroll(ui, |ui| player(ui, s, det, menu, &mut acts)));
             let maps = &mut self.maps;
@@ -270,12 +274,16 @@ impl Hud {
             self.wm.show(ctx, 4, menu, op, |ui| scroll(ui, |ui| map(ui, s, menu, images, &mut acts)));
             let (mut o, mut z) = (op, self.layout.scale);
             let mut pop = self.layout.pop;
+            let mut cnt = cnt;
             let mut pins: Vec<_> = self.wm.wins.iter().filter(|w| w.id != "look").map(|w| (w.title, w.open, w.pin)).collect();
-            self.wm.show(ctx, 5, menu, op, |ui| scroll(ui, |ui| look(ui, &mut o, &mut z, &mut pop, &mut pins, &hot, &mut acts)));
+            self.wm.show(ctx, 5, menu, op, |ui| scroll(ui, |ui| look(ui, &mut o, &mut z, &mut pop, &mut cnt, &mut pins, &hot, &mut acts)));
             for (w, (_, open, pin)) in self.wm.wins.iter_mut().filter(|w| w.id != "look").zip(pins) {
                 if (w.open, w.pin) != (open, pin) {
                     (w.open, w.pin, self.wm.dirty) = (open, pin, true);
                 }
+            }
+            if cnt != self.wm.counter {
+                (self.wm.counter, self.wm.dirty) = (cnt, true);
             }
             if (o, z, pop) != (op, self.layout.scale, self.layout.pop) {
                 (self.layout.opacity, self.layout.scale, self.layout.pop) = (o, z, pop);
@@ -373,7 +381,7 @@ impl Hud {
         if let Some(t) = self.save_at {
             if t <= Instant::now() {
                 self.save_at = None;
-                self.layout.wins = self.wm.layout();
+                (self.layout.wins, self.layout.counter) = (self.wm.layout(), self.wm.counter);
                 config::save("layout.json", &self.layout);
             } else {
                 ctx.request_repaint_after(t - Instant::now());
@@ -387,7 +395,7 @@ impl Hud {
             Preset::Train => [(true, Pin::Always), (true, Pin::Off), (true, Pin::Menus), (true, Pin::Menus), (false, Pin::Off), (false, Pin::Off)],
             Preset::Stream => [(true, Pin::Always), (true, Pin::Menus), (true, Pin::Off), (true, Pin::Off), (true, Pin::Always), (false, Pin::Off)],
             Preset::Reset => {
-                self.wm.wins = windows(screen);
+                (self.wm.wins, self.wm.counter) = (windows(screen), Counter::default());
                 self.wm.dirty = true;
                 return;
             }
@@ -474,8 +482,8 @@ fn row(ui: &Ui, cx: f32, top: f32, gap: f32, runs: &[(String, FontId, Color32)])
     }
     h
 }
-/// The counter fills the window: its text grows with it.
-fn pp(ui: &mut Ui, s: &State) {
+/// The counter fills the window: its text grows with it, more so if there is less of it.
+fn pp(ui: &mut Ui, s: &State, show: &Counter) {
     let (t, r) = (&s.tick, ui.max_rect());
     let c = r.center();
     let v = |v: f32| if v > 0. { format!("{v:.0}") } else { "–".into() };
@@ -486,21 +494,88 @@ fn pp(ui: &mut Ui, s: &State) {
     }
     let label = |t: &str, k: f32| (t.to_owned(), FontId::proportional(14. * k), c::dim());
     if !t.live {
-        let k = (r.width() / 262.).min(r.height() / 74.).clamp(0.4, 4.);
-        for (i, (name, pp)) in [("95%", t.pp_at[0]), ("SS", t.pp_at[3])].into_iter().enumerate() {
-            let x = c.x + r.width() * (i as f32 * 0.5 - 0.25);
-            let y = c.y - 37. * k;
-            let h = row(ui, x, y, 0., &[label(name, k)]);
-            row(ui, x, y + h, 4. * k, &[(v(pp), num(42. * k), c::text()), ("pp".into(), num(15. * k), c::accent())]);
+        const CELL: Vec2 = vec2(131., 74.);
+        let l: Vec<_> = [("95%", t.pp_at[0]), ("97%", t.pp_at[1]), ("99%", t.pp_at[2]), ("SS", t.pp_at[3])].into_iter().zip(show.before).filter(|x| x.1).map(|x| x.0).collect();
+        // In one row or in two, whichever gives larger text.
+        let size = |rows: usize| (r.width() / (CELL.x * l.len().div_ceil(rows).max(1) as f32)).min(r.height() / (CELL.y * rows as f32));
+        let rows = if l.len() > 2 && size(2) > size(1) { 2 } else { 1 };
+        let k = size(rows).clamp(0.4, 4.);
+        let cols = l.len().div_ceil(rows).max(1);
+        for (n, line) in l.chunks(cols).enumerate() {
+            let y = c.y + CELL.y * k * (n as f32 - rows as f32 / 2.);
+            for (i, (name, pp)) in line.iter().enumerate() {
+                let x = c.x + r.width() / cols as f32 * (i as f32 + 0.5 - line.len() as f32 / 2.);
+                let h = row(ui, x, y, 0., &[label(name, k)]);
+                row(ui, x, y + h, 4. * k, &[(v(*pp), num(42. * k), c::text()), ("pp".into(), num(15. * k), c::accent())]);
+            }
         }
         return;
     }
-    let k = (r.width() / 210.).min(r.height() / 104.).clamp(0.45, 4.);
-    let mut y = c.y - 52. * k;
+    let second: Vec<_> = [("FC", t.fc, show.fc), ("SS", t.ss, show.ss), ("UR", t.ur, show.ur)].into_iter().filter(|x| x.2).collect();
+    // Widths are fixed, or the text would change its size with every digit.
+    let wide = [130., second.len() as f32 * 70., show.acc as u8 as f32 * 74. + show.hits as u8 as f32 * 76. + show.miss as u8 as f32 * 48.];
+    let lines = 1 + (wide[1] > 0.) as usize + (wide[2] > 0.) as usize;
+    let h = [60., 82., 104.][lines - 1];
+    let k = (r.width() / wide.into_iter().fold(0., f32::max)).min(r.height() / h).clamp(0.45, 5.);
+    let mut y = c.y - h / 2. * k;
     y += row(ui, c.x, y, 6. * k, &[(format!("{:.0}", t.pp), num(48. * k), c::text()), ("pp".into(), num(18. * k), c::accent())]);
     let n = |t: String, c| (t, num(16. * k), c);
-    y += row(ui, c.x, y, 6. * k, &[label("FC", k), n(v(t.fc), c::text()), label(" SS", k), n(v(t.ss), c::text()), label(" UR", k), n(v(t.ur), c::text())]);
-    row(ui, c.x, y + 2. * k, 12. * k, &[n(format!("{:.2}%", t.acc), c::text()), n(t.n100.to_string(), c::green()), n(t.n50.to_string(), c::amber()), n(format!("{}x", t.miss), c::red())]);
+    if !second.is_empty() {
+        let l: Vec<_> = second.iter().enumerate().flat_map(|(i, (name, x, _))| [label(&format!("{}{name}", if i > 0 { " " } else { "" }), k), n(v(*x), c::text())]).collect();
+        y += row(ui, c.x, y, 6. * k, &l);
+    }
+    let mut l = vec![];
+    if show.acc {
+        l.push(n(format!("{:.2}%", t.acc), c::text()));
+    }
+    if show.hits {
+        l.extend([n(t.n100.to_string(), c::green()), n(t.n50.to_string(), c::amber())]);
+    }
+    if show.miss {
+        l.push(n(format!("{}x", t.miss), c::red()));
+    }
+    if !l.is_empty() {
+        row(ui, c.x, y + 2. * k, 12. * k, &l);
+    }
+}
+/// Switches for the pp counter. True: something was changed.
+pub fn counter(ui: &mut Ui, v: &mut Counter) -> bool {
+    let was = *v;
+    let title = |ui: &mut Ui, t: &str| _ = ui.label(RichText::new(t).font(bold(13.)));
+    title(ui, "During a map");
+    let mut l = v.level();
+    ui.scope(|ui| {
+        // A popup has narrow buttons.
+        ui.spacing_mut().button_padding = vec2(10., 4.);
+        if seg(ui, &mut l, &[0, 1, 2].map(|i| (Some(i), Counter::LEVELS[i].0))) && let Some(i) = l {
+            v.set_level(i);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5., 5.);
+        for (t, on) in v.parts() {
+            switch(ui, t, on);
+        }
+    });
+    ui.add_space(3.);
+    title(ui, "Before a map");
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(5., 5.);
+        for (t, on) in ["95%", "97%", "99%", "SS"].into_iter().zip(&mut v.before) {
+            switch(ui, t, on);
+        }
+    });
+    *v != was
+}
+/// A small button that is on or off.
+fn switch(ui: &mut Ui, t: &str, on: &mut bool) {
+    let g = ui.painter().layout_no_wrap(t.to_owned(), bold(13.), if *on { c::on_accent() } else { c::dim() });
+    let (r, e) = ui.allocate_exact_size(vec2(g.size().x + 20., 26.), Sense::click());
+    ui.painter().rect_filled(r, 13., if *on { c::accent() } else if e.hovered() { c::hover() } else { c::raise() });
+    ui.painter().galley(r.center() - g.size() / 2., g, c::text());
+    if e.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        *on = !*on;
+    }
 }
 
 fn progress(ui: &mut Ui, t: &Training) {
@@ -1052,7 +1127,7 @@ fn map(ui: &mut Ui, s: &State, menu: bool, images: &mut Images, acts: &mut Vec<A
     }
 }
 
-fn look(ui: &mut Ui, op: &mut f32, scale: &mut f32, pop: &mut bool, pins: &mut [(&str, bool, Pin)], hot: &str, acts: &mut Vec<Act>) {
+fn look(ui: &mut Ui, op: &mut f32, scale: &mut f32, pop: &mut bool, cnt: &mut Counter, pins: &mut [(&str, bool, Pin)], hot: &str, acts: &mut Vec<Act>) {
     ui.label(RichText::new("Presets").font(bold(15.)));
     ui.horizontal(|ui| {
         for (p, t, h) in [(Preset::Play, "Play", "Only the pp counter during a map"), (Preset::Train, "Training", "Maps and session stay in song select"), (Preset::Stream, "Stream", "pp and current map are always visible"), (Preset::Reset, "Reset all", "Default places and settings of all panels")] {
@@ -1083,6 +1158,9 @@ fn look(ui: &mut Ui, op: &mut f32, scale: &mut f32, pop: &mut bool, pins: &mut [
         seg(ui, pop, &[(true, "Show"), (false, "Hide")]);
     });
     ui.spacing_mut().interact_size.y = was;
+    ui.add_space(10.);
+    ui.label(RichText::new("pp counter").font(bold(15.)));
+    counter(ui, cnt);
     ui.add_space(10.);
     ui.label(RichText::new("Background opacity").font(bold(15.)));
     seg(ui, op, &[(0., "0%"), (0.25, "25%"), (0.5, "50%"), (0.75, "75%"), (1., "100%")]);
