@@ -26,12 +26,13 @@ pub struct Item {
 }
 enum Step {
     Busy,
-    Sent,
+    /// True: the replay is on the server, and this HUD is not needed any more.
+    Sent(bool),
     Failed(String),
 }
 enum Ev {
     People(Result<Vec<Person>, String>),
-    Step(i64, Result<(), String>),
+    Step(i64, Result<bool, String>),
 }
 pub struct Picker {
     pub item: Item,
@@ -71,7 +72,7 @@ impl Picker {
                         l
                     }));
                 }
-                Ev::Step(id, r) => _ = self.steps.insert(id, r.map_or_else(Step::Failed, |_| Step::Sent)),
+                Ev::Step(id, r) => _ = self.steps.insert(id, r.map_or_else(Step::Failed, Step::Sent)),
             }
         }
         let (mut close, top) = (false, ui.cursor().min.y);
@@ -81,7 +82,8 @@ impl Picker {
             field(ui, Sign::Search, &mut self.find, "Find a friend", 36., w);
         });
         ui.add_space(4.);
-        let about = format!("Your friend gets a code in the osu! chat. Your HUD has to run until the download, up to {} days. They do not see your IP address.", share::DAYS);
+        let about = if crate::cloud::on() { "Your friend gets a code in the osu! chat and can download the replay for" } else { "Your friend gets a code in the osu! chat. Your HUD has to run until the download, up to" };
+        let about = format!("{about} {} days. They do not see your IP address.", share::DAYS);
         let about = ui.painter().layout(about, FontId::proportional(12.), c::dim(), ui.available_width());
         let h = (height - (ui.cursor().min.y - top) - about.size().y - 60.).max(60.);
         let mut to = None;
@@ -137,6 +139,7 @@ impl Picker {
         }
         let (t, col) = match self.steps.get(&p.id) {
             Some(Step::Failed(e)) => (e.clone(), c::red()),
+            Some(Step::Sent(false)) => ("Keep your HUD on until they download it".into(), c::amber()),
             _ if p.online => ("Online".into(), c::green()),
             _ => (p.last.map_or("Offline".into(), |t| ago(unix() - t)), c::dim()),
         };
@@ -144,7 +147,7 @@ impl Picker {
         let b = Rect::from_min_size(pos2(r.max.x - 82., r.min.y + 8.), vec2(74., 28.));
         match self.steps.get(&p.id) {
             Some(Step::Busy) => _ = ui.painter().text(b.center(), Align2::CENTER_CENTER, "Sending…", FontId::proportional(13.), c::dim()),
-            Some(Step::Sent) => _ = ui.painter().text(b.center(), Align2::CENTER_CENTER, "Sent", bold(13.5), c::green()),
+            Some(Step::Sent(_)) => _ = ui.painter().text(b.center(), Align2::CENTER_CENTER, "Sent", bold(13.5), c::green()),
             s => {
                 let e = ui.interact(b, ui.id().with(("send", p.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.painter().rect_filled(b, 6., if e.hovered() { c::accent() } else { c::line() });
@@ -173,19 +176,20 @@ fn wait(sent: &mut Vec<i64>, now: i64) -> Option<i64> {
     sent.push(now);
     None
 }
-fn send(api: &mut Api, i: &Item, to: i64) -> anyhow::Result<()> {
+/// True: the friend can download it without this HUD.
+fn send(api: &mut Api, i: &Item, to: i64) -> anyhow::Result<bool> {
     let mut sent: Vec<i64> = config::load("sent.json");
     if let Some(s) = wait(&mut sent, unix()) {
         anyhow::bail!("{MOST} replays a minute at most. Wait {s} s.");
     }
     config::save("sent.json", &sent);
-    let code = share::offer(&i.file, to)?;
+    let share::Offer { code, kept } = share::offer(&i.file, to)?;
     let t = share::message(&i.title, i.acc, i.miss, &code);
     if let Err(e) = api.call("POST", "chat/new", json!({"target_id": to, "message": t, "is_action": false})) {
         share::cancel(&code);
         return Err(e);
     }
-    Ok(())
+    Ok(kept)
 }
 
 #[cfg(test)]

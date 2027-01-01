@@ -1094,7 +1094,8 @@ fn card(ui: &mut Ui, loads: &mut Loads, what: &str, code: &Code, m: &Msg, mine: 
         ui.add_space(3.);
         if mine {
             let left = crate::share::DAYS as i64 - (unix() - m.at) / 86400;
-            let t = if left > 0 { format!("Your friend can download it while your HUD runs, {left} more day{}.", if left == 1 { "" } else { "s" }) } else { "It is no longer shared.".into() };
+            let how = if crate::cloud::kept(&code.key()) { "" } else { " while your HUD runs" };
+            let t = if left > 0 { format!("Your friend can download it{how}, {left} more day{}.", if left == 1 { "" } else { "s" }) } else { "It is no longer shared.".into() };
             ui.label(RichText::new(t).size(12.5).color(c::dim()));
         } else {
             ui.horizontal(|ui| {
@@ -1114,7 +1115,7 @@ fn buttons(ui: &mut Ui, loads: &mut Loads, code: &Code, from: i64, big: bool) ->
         None => start = go(ui, "Download"),
         Some(s @ (State::Calling | State::Working)) => {
             ui.spinner();
-            ui.label(RichText::new(if s == State::Working { "Downloading…" } else { "Looking for your friend's HUD…" }).color(c::dim()));
+            ui.label(RichText::new(if s == State::Working { "Downloading…" } else { "Looking for the replay…" }).color(c::dim()));
         }
         Some(State::Gone) => _ = ui.label(RichText::new("This replay is no longer shared").color(c::dim())),
         Some(State::Waiting) => {

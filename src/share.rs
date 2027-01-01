@@ -1,8 +1,9 @@
-//! A replay goes from one player to another without a server for files.
-//! The sender keeps a copy for two weeks and gives it to those who know the code. The code travels in a chat message.
-//! Both sides have no direct (IP) transport at all: they only talk to a relay, so nobody sees the address of the other.
+//! A replay goes from one player to another. The code travels in a chat message and works in two ways.
+//! First: the replay box (cloud.rs), a server that keeps an encrypted copy for two weeks.
+//! Second, if the box does not answer: straight from HUD to HUD, while the sender's HUD runs.
+//! Here both sides have no direct (IP) transport at all: they only talk to a relay, so nobody sees the address of the other.
 //! The relay passes encrypted data and cannot read it.
-use crate::{config, osr, win};
+use crate::{cloud, config, osr, win};
 use anyhow::{Context, Result, anyhow, ensure};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey, endpoint::{ConnectionError, Incoming, presets}};
 use std::{
@@ -20,7 +21,7 @@ use std::{
 pub const TAG: &str = "#osu-hud/";
 const ALPN: &[u8] = b"osu-hud/replay/1";
 /// A replay of an hour is smaller than this.
-const LIMIT: usize = 2 << 20;
+pub const LIMIT: usize = 2 << 20;
 pub const DAYS: u64 = 14;
 /// Why the sender closes the connection: the code is unknown or too old.
 const GONE: u32 = 2;
@@ -53,8 +54,12 @@ fn decode(s: &str) -> Option<Vec<u8>> {
     }
     Some(o)
 }
-fn hex(b: &[u8]) -> String {
+pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+pub fn unhex(s: &str) -> Option<[u8; 16]> {
+    let b: Option<Vec<u8>> = (0..16).map(|i| u8::from_str_radix(s.get(i * 2..i * 2 + 2)?, 16).ok()).collect();
+    b.filter(|_| s.len() == 32)?.try_into().ok()
 }
 
 /// Whom to call, through which relay, and the password of one replay.
@@ -127,7 +132,15 @@ pub fn count() -> usize {
     active().len()
 }
 pub fn stop_all() {
-    active().iter().for_each(|x| _ = fs::remove_file(&x.2));
+    let l = active();
+    l.iter().for_each(|x| _ = fs::remove_file(&x.2));
+    take_back(l.into_iter().map(|x| x.0).collect());
+}
+fn take_back(l: Vec<String>) {
+    match secret() {
+        Ok(k) => cloud::take_back(l, k.to_bytes()),
+        Err(e) => config::log(&format!("Sharing: {e:#}")),
+    }
 }
 
 /// Players who have the HUD: we know it after the first replay.
@@ -187,6 +200,10 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 /// Gives shared replays to friends while this program runs. The launcher and the overlay both call it, one of them does the work.
 pub fn serve() {
     std::thread::spawn(|| {
+        // What could not be taken back last time.
+        if config::data_dir().join("share.key").exists() {
+            take_back(vec![]);
+        }
         loop {
             // Nothing is shared: no connection at all.
             if count() == 0 {
@@ -262,38 +279,74 @@ pub fn load(file: &Path) -> Result<Vec<u8>> {
     ensure!(size <= LIMIT as u64, "this replay is too long to send");
     osr::strict(&fs::read(file).context("the replay file cannot be read")?).context("Only osu! replays can be sent")
 }
-/// Makes a replay available for one player. Waits until the relay is ready, so that the code works at once.
-pub fn offer(file: &Path, to: i64) -> Result<Code> {
+/// A replay that a friend can download now.
+#[derive(Debug, Clone)]
+pub struct Offer {
+    pub code: Code,
+    /// It is on the server, so this HUD can be closed.
+    pub kept: bool,
+}
+/// Makes a replay available for one player. Waits until one of the two ways is ready, so that the code works at once.
+pub fn offer(file: &Path, to: i64) -> Result<Offer> {
     let b = load(file)?;
     let (key, pass) = (secret()?, SecretKey::generate().to_bytes());
     let pass: [u8; 16] = pass[..16].try_into().unwrap();
     fs::create_dir_all(dir())?;
     let f = dir().join(format!("{}-{to}.osr", hex(&pass)));
     let tmp = f.with_extension("tmp");
-    fs::write(&tmp, b)?;
+    fs::write(&tmp, &b)?;
     fs::rename(tmp, &f)?;
-    for _ in 0..125 {
-        if win::share_is_on() {
-            let relay = fs::read(config::data_dir().join("share-relay.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(255);
-            return Ok(Code { relay, id: *key.public().as_bytes(), pass });
+    let (tx, box_) = std::sync::mpsc::channel();
+    if cloud::on() {
+        let (own, f) = (key.to_bytes(), f.clone());
+        std::thread::spawn(move || {
+            let r = cloud::put(&own, &pass, &b);
+            match &r {
+                Ok(()) => cloud::note(&hex(&pass)),
+                Err(e) => config::log(&format!("Replay box: {e:#}")),
+            }
+            // Taken back while it was on its way.
+            if !f.exists() {
+                take_back(vec![hex(&pass)]);
+            }
+            let _ = tx.send(r.is_ok());
+        });
+    } else {
+        let _ = tx.send(false);
+    }
+    let mut kept = None;
+    for i in 0..225 {
+        kept = kept.or_else(|| box_.recv_timeout(Duration::from_millis(if kept.is_none() { 200 } else { 1 })).ok());
+        let direct = win::share_is_on();
+        // The server gets a few seconds more: with it the friend does not depend on this HUD.
+        if kept == Some(true) || direct && (kept == Some(false) || i > 75) {
+            let relay = fs::read(config::data_dir().join("share-relay.json")).ok().filter(|_| direct).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(255);
+            return Ok(Offer { code: Code { relay, id: *key.public().as_bytes(), pass }, kept: kept == Some(true) });
         }
-        std::thread::sleep(Duration::from_millis(200));
+        if kept == Some(false) {
+            if i > 125 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
     let _ = fs::remove_file(f);
-    Err(anyhow!("No connection to the relay. Copy the file and send it another way."))
+    take_back(vec![hex(&pass)]);
+    Err(anyhow!("No connection to the server. Copy the file and send it another way."))
 }
 /// Takes a replay back, for example when the message was not sent.
 pub fn cancel(code: &Code) {
     let pass = code.key();
     active().iter().filter(|x| x.0 == pass).for_each(|x| _ = fs::remove_file(&x.2));
+    take_back(vec![pass]);
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum State {
-    /// Looking for the friend's HUD.
+    /// Asking the server and looking for the friend's HUD.
     Calling,
     Working,
-    /// The friend's HUD is off. We try again from time to time.
+    /// The server has nothing, and the friend's HUD is off. We try again from time to time.
     Waiting,
     Done(PathBuf),
     /// The friend has stopped sharing it, or it is too old.
@@ -339,7 +392,7 @@ impl Loads {
             let off = || job.1.load(Ordering::Relaxed);
             let mut wait = 20;
             while !off() {
-                let r = runtime().map_err(Miss::Other).and_then(|r| r.block_on(fetch(&c, || set(State::Working))));
+                let r = both(&c, &|| set(State::Working));
                 match r {
                     Ok(b) => {
                         let f = place(&c.key());
@@ -372,6 +425,27 @@ enum Miss {
 impl<E: Into<anyhow::Error>> From<E> for Miss {
     fn from(e: E) -> Self {
         Self::Other(e.into())
+    }
+}
+/// First the server, and if it is silent or has nothing, the HUD of the friend.
+fn both(c: &Code, found: &dyn Fn()) -> Result<Vec<u8>, Miss> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let pass = c.pass;
+    std::thread::spawn(move || _ = tx.send(if cloud::on() { cloud::get(&pass) } else { Ok(None) }));
+    let of = |r: Result<Option<Vec<u8>>>| r.unwrap_or_else(|e| {
+        config::log(&format!("Replay box: {e:#}"));
+        None
+    });
+    let first = rx.recv_timeout(Duration::from_secs(8));
+    let late = first.is_err();
+    if let Some(b) = first.ok().and_then(of) {
+        return Ok(b);
+    }
+    let r = runtime().map_err(Miss::Other).and_then(|r| r.block_on(fetch(c, found)));
+    // A slow connection: the server may still be sending.
+    match r {
+        Err(e) if late => rx.recv_timeout(Duration::from_secs(40)).ok().and_then(of).ok_or(e),
+        r => r,
     }
 }
 async fn fetch(c: &Code, found: impl Fn()) -> Result<Vec<u8>, Miss> {
@@ -456,8 +530,12 @@ mod tests {
         fs::write(&file, &b).unwrap();
         let ask = |c: &Code| runtime().unwrap().block_on(fetch(c, || ()));
         serve();
-        let c = offer(&file, 5).unwrap();
+        let (o, t) = (offer(&file, 5).unwrap(), std::time::Instant::now());
+        let c = o.code;
         assert_eq!(ask(&c).unwrap(), b);
+        // The way of the program. A server that is down or hangs in the middle must not stop it.
+        assert_eq!(both(&c, &|| ()).unwrap(), b);
+        println!("kept {}, got it in {:.1} s", o.kept, t.elapsed().as_secs_f32());
         // The shared copy is swapped for a program.
         let (.., copy) = active().remove(0);
         fs::write(&copy, b"MZ not a replay").unwrap();
@@ -487,5 +565,47 @@ mod tests {
             println!("refused: {r:?}");
             evil.join().unwrap();
         }
+    }
+    /// Needs the server: HUD_CLOUD=http://127.0.0.1:8788, and no relay. Everything works while the sender is off.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn through_the_box() {
+        let Ok(u) = std::env::var("HUD_CLOUD") else { return };
+        let h = osr::Head { version: 20250101, md5: "b".repeat(32), player: "x".into(), ..Default::default() };
+        let f: Vec<_> = (0..900).map(|i| osr::Frame { t: i * 16, x: i as f32, y: 2., keys: 0 }).collect();
+        let b = osr::tests::build(&h, &f);
+        fs::create_dir_all(config::data_dir()).unwrap();
+        let file = config::data_dir().join("two.osr");
+        fs::write(&file, &b).unwrap();
+        let (own, t) = (secret().unwrap().to_bytes(), std::time::Instant::now());
+        // Nobody serves: only the box can answer.
+        let o = offer(&file, 5).unwrap();
+        assert!(o.kept && cloud::kept(&o.code.key()) && t.elapsed().as_secs() < 5);
+        let found = Code::find(&message("A [B]", 99., 0, &o.code)).unwrap().1;
+        assert_eq!(both(&found, &|| ()).unwrap(), b);
+        // Another program puts something else there, encrypted the right way.
+        for x in [[&b"MZ"[..], &[7; 99]].concat(), [&b[..], b"PK"].concat()] {
+            let pass = [x.len() as u8; 16];
+            cloud::put(&own, &pass, &x).unwrap();
+            let e = cloud::get(&pass).unwrap_err();
+            assert!(format!("{e:#}").contains("not a replay"), "{e:#}");
+        }
+        assert!(cloud::get(&[3; 16]).unwrap().is_none());
+        // Taking back works, and only for the owner.
+        let raw = api_get(&u, &o.code.pass);
+        assert!(raw.len() == b.len() + 21 && !raw.windows(8).any(|w| w == &b[40..48]), "the server sees only noise");
+        stop_all();
+        for _ in 0..50 {
+            if cloud::get(&o.code.pass).unwrap().is_none() {
+                assert!(count() == 0 && !cloud::kept(&o.code.key()));
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("still there");
+    }
+    #[cfg(feature = "demo")]
+    fn api_get(u: &str, pass: &[u8; 16]) -> Vec<u8> {
+        crate::api::Http::new().ask("GET", &format!("{u}/r/{}", cloud::name(pass)), &[], None, 1 << 22).unwrap().1
     }
 }

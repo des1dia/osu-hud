@@ -26,7 +26,11 @@ pub const REDIRECT: &str = "http://localhost:24055/callback";
 pub struct Http(ureq::Agent);
 impl Http {
     pub fn new() -> Self {
-        let b = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).http_status_as_error(false);
+        Self::slow(15)
+    }
+    /// For transfers that may take longer.
+    pub fn slow(secs: u64) -> Self {
+        let b = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(secs))).http_status_as_error(false);
         #[cfg(windows)]
         let b = b.tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build());
         Self(b.build().new_agent())
@@ -37,6 +41,15 @@ impl Http {
             bail!("the website returned {}", r.status().as_u16());
         }
         Ok(r.body_mut().with_config().limit(20 << 20).read_to_vec()?)
+    }
+    /// Any answer is fine, the caller looks at the status.
+    pub fn ask(&self, how: &str, url: &str, head: &[(&str, &str)], body: Option<&[u8]>, limit: u64) -> Result<(u16, Vec<u8>)> {
+        let mut r = match how {
+            "PUT" => head.iter().fold(self.0.put(url), |r, h| r.header(h.0, h.1)).content_type("application/octet-stream").send(body.unwrap_or_default())?,
+            "DELETE" => head.iter().fold(self.0.delete(url), |r, h| r.header(h.0, h.1)).call()?,
+            _ => head.iter().fold(self.0.get(url), |r, h| r.header(h.0, h.1)).call()?,
+        };
+        Ok((r.status().as_u16(), r.body_mut().with_config().limit(limit).read_to_vec()?))
     }
     pub fn json(&self, url: &str) -> Result<Value> {
         let mut r = self.0.get(url).header("Accept", "application/json").call()?;

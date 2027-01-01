@@ -1,5 +1,15 @@
 # Changelog
 
+## 8.6.0
+
+### Added
+- **Send a replay and close the HUD.** An encrypted copy waits for your friend on a server for 14 days. The key is only in the chat message, so the server cannot read the replay. The code of the server is in the folder `server`.
+
+### Changed
+- If the server does not answer, replays go straight from HUD to HUD as before. The list of friends then asks you to keep your HUD on.
+- "Stop sharing" also takes the copies off the server.
+- The codes in the chat are the same: friends with 8.3.0 or newer can still download from you while your HUD runs.
+
 ## 8.5.0
 
 ### Added

@@ -460,7 +460,12 @@ impl Setup {
                 }
             });
             section(ui, "Replays for friends");
-            row(ui, "Shared now", &format!("Friends download them while the HUD runs, up to {} days. The data goes through a relay of iroh, encrypted: friends do not see your IP address, the relay does.", crate::share::DAYS), |ui| {
+            let about = if crate::cloud::on() {
+                format!("Encrypted copies wait for your friends on a server of this project at Cloudflare, {} days. If it does not answer, the replay goes from HUD to HUD through a relay of iroh. Friends do not see your IP address, Cloudflare and the relay do.", crate::share::DAYS)
+            } else {
+                format!("Friends download them while the HUD runs, up to {} days. The data goes through a relay of iroh, encrypted: friends do not see your IP address, the relay does.", crate::share::DAYS)
+            };
+            row(ui, "Shared now", &about, |ui| {
                 // Not on every frame: this looks at the disk.
                 if self.shared.0.is_none_or(|t| t.elapsed().as_secs() > 2) {
                     self.shared = (Some(std::time::Instant::now()), crate::share::count());

@@ -3,6 +3,7 @@ mod analyzer;
 mod api;
 mod audio;
 mod auto;
+mod cloud;
 mod collections;
 mod config;
 mod desktop;

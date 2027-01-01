@@ -94,10 +94,13 @@ REPLAYS FOR FRIENDS
   Only osu! replays go through. Your HUD checks the whole file before it is sent, and the HUD of your
   friend checks it again before it is saved. Any other file gives an error.
   The HUD sends at most 5 replays a minute: the chat rules of osu! forbid flooding.
-  The code works for 14 days while the HUD of the sender runs, the tray is enough. If it is off, the
-  other HUD waits and tries again. Settings, "Shared now", "Stop sharing" takes everything back.
-  The data goes through a public relay of iroh (n0.computer), encrypted. The relay sees both IP
-  addresses, but not the replay. Friends do not see your IP address. Everyone who has the code can
+  The code works for 14 days, and your HUD can be off. An encrypted copy waits on a server of this
+  project at Cloudflare. The key is only in the message, so the server cannot read the replay. Settings,
+  "Shared now", "Stop sharing" takes everything back.
+  If the server does not answer, the replay goes from HUD to HUD through a public relay of iroh
+  (n0.computer), encrypted too. Then your HUD has to run until the download, the tray is enough.
+  Some providers, for example in Russia, slow Cloudflare down: there this second way is the usual one.
+  Friends do not see your IP address. Cloudflare and the relay do. Everyone who has the code can
   download the replay.
 
 
@@ -167,7 +170,7 @@ GOOD TO KNOW
   or delete osu-hud.exe.
   osu! allows chat only to an OAuth application of your own account. The guide is in Settings.
   The HUD talks only to osu!, to GitHub for updates and, when you share or download a replay, to the
-  relays and the address service of iroh.
+  server of this project at Cloudflare and to the relays and the address service of iroh.
   Data, log.txt and log-old.txt of the start before: %APPDATA%\osu-hud-rs
 
 
