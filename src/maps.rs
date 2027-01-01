@@ -79,12 +79,12 @@ impl Maps {
     }
     pub fn show(&mut self, ui: &mut Ui, s: &State, menu: bool, images: &mut Images, acts: &mut Vec<Act>) {
         ui.set_max_width(ui.available_width());
-        if menu {
-            tabs(ui, &mut self.tab, &[(Tab::You, "For you"), (Tab::Search, "Search"), (Tab::Old, "Nostalgia"), (Tab::Pools, "Pools")]);
+        if menu && tabs(ui, &mut self.tab, &[(Tab::You, "For you"), (Tab::Search, "Search"), (Tab::Old, "Nostalgia"), (Tab::Pools, "Pools")]) {
+            // A tab always leads to its maps.
+            (self.page, self.find.page) = (false, false);
         }
         // Every tab keeps its own place in the list.
         ui.push_id(self.tab as u8, |ui| match self.tab {
-            Tab::You if self.page => self.filters(ui, s),
             Tab::You => self.for_you(ui, s, images, acts),
             Tab::Search => search(ui, s, &mut self.find, images, acts),
             Tab::Old => old(ui, s, &mut self.old, images, acts),
@@ -93,10 +93,13 @@ impl Maps {
     }
 
     fn for_you(&mut self, ui: &mut Ui, s: &State, images: &mut Images, acts: &mut Vec<Act>) {
-        goals(ui, &mut self.q.goal);
+        if goals(ui, &mut self.q.goal) {
+            self.page = false;
+        }
         let form = s.analysis.as_ref().and_then(|a| form::check(&s.session.plays, a));
         let p = s.analysis.as_ref().map(|a| plan(a, form.as_ref(), &self.q));
-        let rec = s.rec.as_ref().filter(|r| r.plan.is_some_and(|p| p.goal == self.q.goal));
+        // While the filters are open, the last list still counts. Later a list for other filters would only confuse.
+        let rec = s.rec.as_ref().filter(|r| if self.page { r.plan.is_some_and(|p| p.goal == self.q.goal) } else { r.query == Some(self.q) });
         let fresh = rec.filter(|r| !s.rec_busy && !r.items.is_empty());
 
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4., 24.), Sense::hover());
@@ -107,8 +110,12 @@ impl Maps {
             right = ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, format!("{count}, about {:.0} min", minutes(&l.items)), FontId::proportional(13.), c::dim()).min.x - 10.;
         }
         cut(ui, &about(self.q, p.map(|p| p.focus)), bold(15.), c::text(), r.min + vec2(0., 2.), right - r.min.x);
-        if let Some(l) = fresh.filter(|_| self.q.goal == Goal::Today) {
-            steps(ui, s, l);
+        if self.q.goal == Goal::Today {
+            steps(ui, s, fresh);
+        }
+        // The filters take the place of the list. Everything above stays where it is, so the same button leads there and back.
+        if self.page {
+            return self.filters(ui, s);
         }
         if let (Some(p), Some(a)) = (p, &s.analysis) {
             self.pills(ui, a, p);
@@ -218,11 +225,11 @@ impl Maps {
     fn filters(&mut self, ui: &mut Ui, s: &State) {
         let form = s.analysis.as_ref().and_then(|a| form::check(&s.session.plays, a));
         let auto = s.analysis.as_ref().map(|a| (plan(a, form.as_ref(), &Query { want: Want::with(self.q.want.mods), ..self.q }), a.mods));
-        let changed = self.changed();
-        let done = page(ui, changed, |ui, reset| {
-            if reset {
-                self.reset();
-            }
+        let (back, reset) = way_back(ui, self.changed(), "Back", true);
+        if reset {
+            self.reset();
+        }
+        page(ui, |ui| {
             let w = &mut self.q.want;
             let hint = match (w.skills.len(), auto.map(|a| a.0.focus).filter(|f| !f.is_empty())) {
                 (0, Some(f)) => format!("Chosen for you: {}", f.names()),
@@ -252,7 +259,7 @@ impl Maps {
             title(ui, "Where", "");
             seg(ui, &mut self.q.pool, &[(Pool::All, "All maps"), (Pool::Have, "Installed"), (Pool::Missing, "Not installed")]);
         });
-        self.page = !done;
+        self.page = !back;
     }
 }
 fn passed(s: &State, i: &Item) -> bool {
@@ -306,7 +313,9 @@ fn goal_icon(p: &egui::Painter, c: egui::Pos2, g: Goal, col: Color32) {
         Goal::Push => line(&[(-9., 6.), (-2., -6.), (2., 0.), (4., -3.), (9., 6.), (-9., 6.)]),
     }
 }
-fn goals(ui: &mut Ui, now: &mut Goal) {
+/// True: a goal was clicked.
+fn goals(ui: &mut Ui, now: &mut Goal) -> bool {
+    let mut hit = false;
     const GAP: f32 = 6.;
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4., 56.), Sense::hover());
     let w = (r.width() - GAP * 4.) / 5.;
@@ -323,20 +332,26 @@ fn goals(ui: &mut Ui, now: &mut Goal) {
         goal_icon(p, pos2(b.center().x, b.min.y + 20.), g, if on || hot { col } else { c::dim() });
         p.text(pos2(b.center().x, b.min.y + 42.), Align2::CENTER_CENTER, name, bold(12.5), if on || hot { c::text() } else { c::dim() });
         if e.clicked() {
-            *now = g;
+            (*now, hit) = (g, true);
         }
     }
     ui.add_space(5.);
+    hit
 }
 /// How much of the training is done.
-fn steps(ui: &mut Ui, s: &State, l: &Rec) {
+fn steps(ui: &mut Ui, s: &State, l: Option<&Rec>) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4., 6.), Sense::hover());
+    ui.add_space(3.);
+    // Without a list yet the line keeps its place: nothing jumps later.
+    let Some(l) = l else {
+        ui.painter().rect_filled(r.with_max_y(r.min.y + 5.), 2.5, c::panel());
+        return;
+    };
     let w = r.width() / l.items.len() as f32;
     for (n, i) in l.items.iter().enumerate() {
         let b = Rect::from_min_size(r.min + vec2(w * n as f32, 0.), vec2(w - 3., 5.));
         ui.painter().rect_filled(b, 2.5, if passed(s, i) { step_color(i.step.unwrap_or(0) as usize) } else { c::raise() });
     }
-    ui.add_space(3.);
 }
 fn step_color(k: usize) -> Color32 {
     [c::blue(), c::amber(), c::accent()][k]
@@ -407,7 +422,7 @@ pub fn labels(ui: &Ui, tags: &[Tag], lit: &dyn Fn(&Tag) -> bool, at: egui::Pos2,
         x = b.max.x + 5.;
     }
 }
-/// Numbers of a map in one line, as many as fit.
+/// Numbers of a map in one line, as many as fit. `at`: the left end of the line that they stand on.
 pub fn numbers(ui: &Ui, l: &[(&str, String, &str)], at: egui::Pos2, w: f32) {
     let mut x = at.x;
     for (before, v, after) in l {
@@ -418,13 +433,9 @@ pub fn numbers(ui: &Ui, l: &[(&str, String, &str)], at: egui::Pos2, w: f32) {
         if x + whole > at.x + w {
             break;
         }
-        // All three stand on one line of writing.
-        let base = |g: &egui::Galley| g.rows.first().map_or(0., |r| r.pos.y + r.row.glyphs.first().map_or(0., |c| c.pos.y));
-        let line = at.y + base(&v);
-        let y = |g: &egui::Galley| line - base(g);
+        let (high, low) = (at.y - ink(ui.painter(), &num(14.)).1, at.y - ink(ui.painter(), &FontId::proportional(12.5)).1);
         let (vx, bx) = (x + gap(&a), x + gap(&a) + v.size().x + 4.);
-        for (g, x) in [(a, x), (v, vx), (b, bx)] {
-            let y = y(&g);
+        for (g, x, y) in [(a, x, low), (v, vx, high), (b, bx, low)] {
             ui.painter().galley(pos2(x, y), g, c::text());
         }
         x += whole + 12.;
@@ -495,14 +506,14 @@ fn card(ui: &mut Ui, i: &Item, done: bool, lit: &dyn Fn(&Tag) -> bool, images: &
     names(ui, &i.title, &i.version, 15.5, pos2(x, r.min.y + 9.), right - x);
     let mut e = right;
     if let Some(v) = i.pp {
-        let y = r.min.y + 34.;
+        let y = r.min.y + 49. - ink(ui.painter(), &num(15.)).1;
         if i.gain >= 0.5 {
             e = ui.painter().text(pos2(right, y), Align2::RIGHT_TOP, format!("+{:.1}", i.gain), num(15.), c::green()).min.x - 7.;
         }
         e = ui.painter().text(pos2(e, y), Align2::RIGHT_TOP, format!("{v:.0} pp"), num(15.), c::text()).min.x;
     }
     let l = [("", format!("{:.0}", i.eff.bpm), "BPM"), ("", clock(i.eff.length), ""), ("AR", format!("{:.1}", i.eff.ar), ""), ("OD", format!("{:.1}", i.eff.od), ""), ("CS", format!("{:.1}", i.cs), "")];
-    numbers(ui, &l, pos2(x, r.min.y + 35.), e - x - 10.);
+    numbers(ui, &l, pos2(x, r.min.y + 49.), e - x - 10.);
 
     let missing = i.status == Status::Missing && !i.waiting;
     let y = r.min.y + 58.;
@@ -591,24 +602,31 @@ fn ranges(ui: &mut Ui, w: &mut Want) -> bool {
     }
     open
 }
-/// The whole page with filters. True: the player is done.
-fn page(ui: &mut Ui, changed: bool, body: impl FnOnce(&mut Ui, bool)) -> bool {
-    let mut reset = false;
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4., 30.), Sense::hover());
-    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Filters", bold(17.), c::text());
-    if changed {
-        let b = Rect::from_min_max(pos2(r.max.x - 84., r.min.y + 1.), r.max - vec2(0., 1.));
-        reset = ui.put(b, egui::Button::new("Reset all")).clicked();
+/// The line above the filters. The button is exactly where "Filters" was. Returns: back, reset.
+fn way_back(ui: &mut Ui, changed: bool, label: &str, ready: bool) -> (bool, bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4., 27.), Sense::hover());
+    let e = ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Filters", bold(17.), c::text()).max.x;
+    let reset = changed && ui.put(Rect::from_min_size(pos2(e + 14., r.min.y), vec2(80., 27.)), egui::Button::new("Reset all")).clicked();
+    let b = r.with_min_x(r.max.x - 94.);
+    let e = ui.interact(b, ui.id().with("back"), if ready { Sense::click() } else { Sense::hover() });
+    let arrow = label == "Back";
+    let (fill, col) = if !ready { (c::panel(), c::bar()) } else if e.hovered() { (c::accent_hi(), c::on_accent()) } else { (c::accent(), c::on_accent()) };
+    ui.painter().rect_filled(b, 7., fill);
+    if arrow {
+        let k = pos2(b.min.x + 24., b.center().y);
+        ui.painter().add(egui::Shape::line(vec![k + vec2(3., -5.), k + vec2(-2.5, 0.), k + vec2(3., 5.)], Stroke::new(2.2, col)));
     }
-    let h = (ui.available_height() - 46.).max(80.);
+    ui.painter().text(b.center() + vec2(if arrow { 7. } else { 0. }, 0.), Align2::CENTER_CENTER, label, bold(13.5), col);
+    (ready && e.on_hover_cursor(CursorIcon::PointingHand).clicked(), reset)
+}
+/// The filters themselves, in place of the list.
+fn page(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    let h = (ui.available_height() - 4.).max(80.);
     list(ui, ScrollArea::vertical().auto_shrink(false).max_height(h), |ui| {
         ui.spacing_mut().item_spacing.y = 6.;
-        body(ui, reset);
+        body(ui);
         ui.add_space(6.);
     });
-    ui.add_space(6.);
-    ui.spacing_mut().interact_size.y = 34.;
-    ui.add_sized(vec2(ui.available_width() - 4., 34.), egui::Button::new(RichText::new("Show maps").font(bold(15.)).color(c::on_accent())).fill(c::accent())).clicked()
 }
 fn title(ui: &mut Ui, t: &str, hint: &str) {
     ui.add_space(8.);
@@ -707,11 +725,14 @@ fn search(ui: &mut Ui, s: &State, f: &mut Search, images: &mut Images, acts: &mu
         }
     });
     ui.add_space(2.);
-    if f.page || (f.text.trim().is_empty() && !f.chosen()) {
-        let done = page(ui, f.chosen(), |ui, reset| {
-            if reset {
-                (f.want, f.genre, f.styles) = Default::default();
-            }
+    let empty = f.text.trim().is_empty() && !f.chosen();
+    if f.page || empty {
+        // There is no way back to maps that were never on the screen.
+        let (back, reset) = way_back(ui, f.chosen(), if f.asked == Key::default() { "Show maps" } else { "Back" }, !empty);
+        if reset {
+            (f.want, f.genre, f.styles) = Default::default();
+        }
+        page(ui, |ui| {
             title(ui, "Style", if f.styles.count_ones() > 1 { "Maps with all of this" } else { "You can choose more than one" });
             let col = [c::red(), c::amber(), c::amber(), c::violet(), c::teal(), c::green(), c::blue()];
             toggles(ui, Style::ALL.into_iter().map(|k| (k, k.name(), k.within(f.styles), col[k as usize]))).into_iter().for_each(|k| k.flip(&mut f.styles));
@@ -723,7 +744,7 @@ fn search(ui: &mut Ui, s: &State, f: &mut Search, images: &mut Images, acts: &mu
             }
         });
         // Something was chosen, but the page stays until the player says so.
-        f.page = !done;
+        f.page = !back;
         return;
     }
     let mut open = false;

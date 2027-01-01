@@ -1,5 +1,15 @@
 # Changelog
 
+## 8.4.2
+
+### Changed
+- Filters in the overlay: a **Back** button is where "Filters" was. The same place opens the filters and leads back to the maps. A click on a goal or on the tab does it too. "Show maps" at the bottom is gone.
+- After a change of filters the old list goes away at once, instead of staying until the new one is ready.
+
+### Fixed
+- The switches in the small window of the pp counter (Aa) did nothing. Only Panels could change them.
+- With Windows fonts, numbers stood lower than the words next to them, and stars in labels were not in the middle.
+
 ## 8.4.1
 
 ### Added

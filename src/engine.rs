@@ -644,7 +644,7 @@ fn work_loop(hub: &Hub, lib: &Mutex<Library>, rx: &mpsc::Receiver<Work>) {
                     mark(r.items.iter_mut(), &lib.lock(), &hub.state.lock().waiting);
                     r
                 }
-                None => Rec { notes: vec!["At least 5 scores are needed. Sign in to osu! or play a few ranked maps.".into()], ..Default::default() },
+                None => Rec { query: Some(q), notes: vec!["At least 5 scores are needed. Sign in to osu! or play a few ranked maps.".into()], ..Default::default() },
             };
             hub.update(|s| (s.rec, s.rec_busy) = (Some(r), false));
         }

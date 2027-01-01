@@ -213,16 +213,28 @@ pub fn star_mark(p: &egui::Painter, c: egui::Pos2, r: f32, color: Color32) {
     }
     p.add(egui::Shape::mesh(m));
 }
+/// Where digits really are in a line of text: their upper and lower edge, from the top.
+/// The measures written in a font are not enough: with Bahnschrift they miss by two pixels.
+pub fn ink(p: &egui::Painter, font: &FontId) -> (f32, f32) {
+    let g = p.layout_no_wrap("1".into(), font.clone(), Color32::WHITE);
+    let Some((r, c)) = g.rows.first().and_then(|r| Some((r, r.row.glyphs.first()?))) else { return (0., g.size().y) };
+    let top = r.pos.y + c.pos.y + c.uv_rect.offset.y;
+    (top, top + c.uv_rect.size.y)
+}
 /// Text that may end with a star. Returns the space it took.
 pub fn put(p: &egui::Painter, pos: egui::Pos2, align: egui::Align2, t: &str, font: FontId, color: Color32) -> egui::Rect {
-    let Some(t) = t.strip_suffix('★') else { return p.text(pos, align, t, font, color) };
-    let r = font.size * 0.42;
+    let (top, low) = ink(p, &font);
+    let (t, r) = t.strip_suffix('★').map_or((t, 0.), |t| (t, font.size * 0.42));
     let g = p.layout_no_wrap(t.to_owned(), font, color);
-    let rect = align.anchor_size(pos, g.size() + egui::vec2(r * 2. + 3., 0.));
-    let y = g.rows.first().and_then(|w| w.row.glyphs.first().map(|c| w.pos.y + c.pos.y)).unwrap_or(rect.height() * 0.8);
+    let mut rect = align.anchor_size(pos, g.size() + egui::vec2(if r > 0. { r * 2. + 3. } else { 0. }, 0.));
+    if align.y() == egui::Align::Center {
+        rect = rect.translate(egui::vec2(0., pos.y - (top + low) / 2. - rect.min.y));
+    }
     let x = rect.min.x + g.size().x;
     p.galley(rect.min, g, color);
-    star_mark(p, egui::pos2(x + 2. + r, rect.min.y + y - r * 0.85), r, color);
+    if r > 0. {
+        star_mark(p, egui::pos2(x + 2. + r, rect.min.y + low - r * 0.85), r, color);
+    }
     rect
 }
 

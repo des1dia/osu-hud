@@ -49,7 +49,8 @@ OVERLAY PANELS
     Map       stars, length, BPM, AR, OD, CS, as you play them with the mods. Drag an end, or the
               middle to move both
     Where     all maps, installed, not installed
-  Above the list, grey is chosen by the HUD, colored is chosen by you. The cross removes a filter.
+  Back, in the same place as Filters, leads to the maps. Above the list, grey is chosen by the HUD,
+  colored is chosen by you. The cross removes a filter.
 
   Labels on maps come from the notes in the map file: Aim, Speed, Streams, Stamina, Accuracy (high
   OD, steady rhythm), Consistency (2:00-5:30 without spikes), High AR (10+), Low AR (up to 8.8),

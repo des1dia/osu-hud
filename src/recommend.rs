@@ -196,6 +196,8 @@ impl Item {
 }
 #[derive(Debug, Clone, Default)]
 pub struct Rec {
+    /// What was asked for.
+    pub query: Option<Query>,
     pub plan: Option<Plan>,
     pub items: Vec<Item>,
     pub notes: Vec<String>,
@@ -625,7 +627,7 @@ pub fn recommend(a: &Analysis, form: Option<&Form>, top: &[Score], lib: &Mutex<L
             c.tags = t;
         }
     }
-    (Rec { plan: Some(p), items, notes }, check)
+    (Rec { query: Some(*q), plan: Some(p), items, notes }, check)
 }
 
 #[cfg(test)]

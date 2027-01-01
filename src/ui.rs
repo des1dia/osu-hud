@@ -274,7 +274,8 @@ impl Hud {
             self.wm.show(ctx, 4, menu, op, |ui| scroll(ui, |ui| map(ui, s, menu, images, &mut acts)));
             let (mut o, mut z) = (op, self.layout.scale);
             let mut pop = self.layout.pop;
-            let mut cnt = cnt;
+            // Read again: the small window of the counter may have changed it in this frame.
+            let mut cnt = self.wm.counter;
             let mut pins: Vec<_> = self.wm.wins.iter().filter(|w| w.id != "look").map(|w| (w.title, w.open, w.pin)).collect();
             self.wm.show(ctx, 5, menu, op, |ui| scroll(ui, |ui| look(ui, &mut o, &mut z, &mut pop, &mut cnt, &mut pins, &hot, &mut acts)));
             for (w, (_, open, pin)) in self.wm.wins.iter_mut().filter(|w| w.id != "look").zip(pins) {
@@ -471,12 +472,13 @@ pub fn scroll(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
 
 fn row(ui: &Ui, cx: f32, top: f32, gap: f32, runs: &[(String, FontId, Color32)]) -> f32 {
     let g: Vec<_> = runs.iter().map(|(t, f, c)| ui.painter().layout_no_wrap(t.clone(), f.clone(), *c)).collect();
-    let base = |g: &egui::Galley| g.rows.first().map_or(0., |r| r.pos.y + r.row.glyphs.first().map_or(0., |c| c.pos.y));
-    let line = g.iter().map(|g| base(g)).fold(0., f32::max);
+    // Everything stands on one line of writing.
+    let base: Vec<f32> = runs.iter().map(|r| ink(ui.painter(), &r.1).1).collect();
+    let line = base.iter().copied().fold(0., f32::max);
     let mut x = cx - (g.iter().map(|g| g.size().x).sum::<f32>() + gap * (g.len() as f32 - 1.)) / 2.;
-    let h = g.iter().map(|g| line - base(g) + g.size().y).fold(0., f32::max);
-    for (g, r) in g.into_iter().zip(runs) {
-        let (w, y) = (g.size().x, top + line - base(&g));
+    let h = g.iter().zip(&base).map(|(g, b)| line - b + g.size().y).fold(0., f32::max);
+    for ((g, r), b) in g.into_iter().zip(runs).zip(base) {
+        let (w, y) = (g.size().x, top + line - b);
         ui.painter().galley(pos2(x, y), g, r.2);
         x += w + gap;
     }
@@ -864,7 +866,9 @@ fn skills(ui: &mut Ui, a: &Analysis) {
     }
 }
 
-pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, v: &mut T, l: &[(T, &str)]) {
+/// True: a tab was clicked, the open one too.
+pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, v: &mut T, l: &[(T, &str)]) -> bool {
+    let mut hit = false;
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
     let w = (r.width() / l.len() as f32).min(150.);
     ui.painter().hline(r.x_range(), r.max.y, Stroke::new(1., c::line()));
@@ -877,10 +881,11 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, v: &mut T, l: &[(T, &str)]) {
             ui.painter().hline(b.shrink2(vec2(10., 0.)).x_range(), r.max.y - 1., Stroke::new(3., c::accent()));
         }
         if e.clicked() {
-            *v = *k;
+            (*v, hit) = (*k, true);
         }
     }
     ui.add_space(4.);
+    hit
 }
 fn score_color(v: f32) -> Color32 {
     if v >= 95. { c::green() } else if v >= 84. { c::amber() } else { c::red() }
@@ -1093,7 +1098,7 @@ fn map(ui: &mut Ui, s: &State, menu: bool, images: &mut Images, acts: &mut Vec<A
     ui.add_space(3.);
     triple(ui, &["95%", "97%", "99%", "SS"].iter().zip(t.pp_at).map(|(k, v)| (*k, format!("{v:.0}"))).collect::<Vec<_>>());
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
-    crate::maps::numbers(ui, &[("", format!("{:.0}", t.bpm), "BPM"), ("", clock(t.length), ""), ("AR", format!("{:.1}", t.ar), ""), ("OD", format!("{:.1}", t.od), ""), ("CS", format!("{:.1}", t.cs), "")], r.min, r.width());
+    crate::maps::numbers(ui, &[("", format!("{:.0}", t.bpm), "BPM"), ("", clock(t.length), ""), ("AR", format!("{:.1}", t.ar), ""), ("OD", format!("{:.1}", t.od), ""), ("CS", format!("{:.1}", t.cs), "")], r.min + vec2(0., 15.), r.width());
     if let Some(a) = &s.analysis {
         let d = t.stars - a.comfort;
         let v = if d > 0.6 {
