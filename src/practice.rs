@@ -115,6 +115,8 @@ fn map(t: &str, from: f64, to: f64, speed: f64, part: f64, audio: &str, name: &s
     }
     Ok(out)
 }
+/// How long to wait for the song of a new map.
+pub const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// Everything after the time and the beat length. Very old maps have nothing there.
 pub fn rest(p: &[&str]) -> String {
     p.iter().skip(2).map(|x| format!(",{x}")).collect()
@@ -131,7 +133,7 @@ pub fn hardest(raw: &[u8]) -> Option<f64> {
     let i = (0..v.len()).max_by(|x, y| sum(*x).total_cmp(&sum(*y)))?;
     Some(a + (b - a) * (i as f64 + 0.5) / v.len() as f64)
 }
-pub fn build(file: &Path, at: f64, offset: f64) -> Result<(String, Vec<(String, Vec<u8>)>)> {
+pub fn build(osu: &Path, file: &Path, at: f64, offset: f64) -> Result<(String, Vec<(String, Vec<u8>)>)> {
     let raw = std::fs::read(file).context("cannot read the map file")?;
     let text = String::from_utf8_lossy(&raw);
     let text = text.trim_start_matches('\u{feff}');
@@ -145,8 +147,7 @@ pub fn build(file: &Path, at: f64, offset: f64) -> Result<(String, Vec<(String, 
     let from = from.context("nothing to practise here")?;
     let to = at + 4000.;
     let get = |k: &str| o.head.iter().flat_map(|h| &h.1).find_map(|l| l.strip_prefix(k)).unwrap_or("").trim().to_owned();
-    let song = player::audio_file(file).context("the map has no music file")?;
-    let (rate, pcm) = audio::pcm(std::fs::read(song).context("cannot read the music")?).context("cannot decode the music")?;
+    let (rate, pcm) = audio::pcm(crate::song::song(file, osu, WAIT)?.1).context("cannot decode the music")?;
     let clock = |ms: f64| format!("{}:{:02}", (ms / 60000.) as u32, (ms / 1000.) as u32 % 60);
     let place = format!("{}-{}", clock(from), clock(to));
     // The last note may be a slider.
@@ -186,7 +187,7 @@ pub fn send(osu: &Path, file: &Path, at: Option<f64>) -> Result<String> {
         Some(t) => t,
         None => hardest(&std::fs::read(file).context("cannot read the map file")?).context("could not find the hard part")?,
     };
-    let (name, files) = build(file, at, player::Prefs::load().offset as f64)?;
+    let (name, files) = build(osu, file, at, player::Prefs::load().offset as f64)?;
     crate::trainer::import(osu, "practice", &format!("HUD practice {name}"), &files)?;
     Ok(name)
 }
@@ -248,7 +249,7 @@ fn whole() {
     let Ok(f) = std::env::var("HUD_OSZ") else { return };
     let f = std::path::PathBuf::from(f);
     let t = std::time::Instant::now();
-    let (n, b) = build(&f, hardest(&std::fs::read(&f).unwrap()).unwrap(), 0.).unwrap();
+    let (n, b) = build(Path::new(""), &f, hardest(&std::fs::read(&f).unwrap()).unwrap(), 0.).unwrap();
     let b = crate::zip::write(&b);
     println!("{n}: {} KB in {:?}", b.len() / 1024, t.elapsed());
     std::fs::write(std::env::var("HUD_OUT").unwrap(), b).unwrap();

@@ -538,8 +538,10 @@ pub struct Social {
     loads: Loads,
     /// Replays that friends have just sent. The launcher asks about them one by one.
     offers: VecDeque<Offer>,
-    /// For notifications while the launcher is in the tray.
+    /// Messages that the player has not seen yet, for notifications.
     pub pings: Vec<Ping>,
+    /// The last message that had a notification. After a restart nobody needs the same card again.
+    told: i64,
     /// The player wants to watch this replay.
     pub watch: Option<std::path::PathBuf>,
 }
@@ -570,7 +572,7 @@ struct Offer {
 const ASKED: &str = "replay-offers.json";
 impl Social {
     pub fn new() -> Self {
-        Self { tx: None, rx: None, stop: Default::default(), who: Who::default(), social: false, me: 0, people: None, channels: vec![], chats: HashMap::new(), order: vec![], cur: None, tab: Tab::Friends, find: String::new(), live: false, error: None, focus: false, genres: crate::genre::load(), asked: 0, years: HashMap::new(), got: None, found: None, loads: Loads::default(), offers: VecDeque::new(), pings: vec![], watch: None }
+        Self { tx: None, rx: None, stop: Default::default(), who: Who::default(), social: false, me: 0, people: None, channels: vec![], chats: HashMap::new(), order: vec![], cur: None, tab: Tab::Friends, find: String::new(), live: false, error: None, focus: false, genres: crate::genre::load(), asked: 0, years: HashMap::new(), got: None, found: None, loads: Loads::default(), offers: VecDeque::new(), pings: vec![], told: config::load("told.json"), watch: None }
     }
     pub fn poll(&mut self, ctx: &egui::Context, auth: &Auth, visible: bool) -> Option<String> {
         let who = Who { refresh: !auth.refresh.is_empty(), scope: auth.scope.clone() };
@@ -584,6 +586,9 @@ impl Social {
                 std::thread::spawn(move || work(a, r, t, Box::new(move || ctx.request_repaint()), s));
                 (self.tx, self.rx) = (Some(tx), Some(rx));
             }
+        }
+        if visible && let Some(c) = self.cur.and_then(|k| self.chats.get_mut(&k)) {
+            c.unread = 0;
         }
         let mut note = None;
         let evs: Vec<Ev> = self.rx.iter().flat_map(|r| r.try_iter()).collect();
@@ -616,8 +621,8 @@ impl Social {
                             }
                         }
                     }
-                    let mut pings = vec![];
-                    let c = self.chat(k);
+                    let (mut pings, mut told) = (vec![], 0);
+                    let c = Self::chat_in(&mut self.order, &mut self.chats, k);
                     if let Some((n, a, lim)) = info {
                         (c.name, c.avatar, c.limit) = (n, a, lim);
                     }
@@ -625,7 +630,8 @@ impl Social {
                     let mut last = None;
                     for m in l {
                         if !c.msgs.iter().any(|x| x.id == m.id) {
-                            if now && !seen && m.from != mine && matches!(k, Room::Pm(_)) {
+                            if now && !seen && m.from != mine && matches!(k, Room::Pm(_)) && m.id > self.told {
+                                told = told.max(m.id);
                                 let text = Code::find(&m.text).map_or_else(|| m.text.clone(), |(what, _)| format!("Sent you a replay: {}", what.trim_start_matches("Replay: ")));
                                 pings.push(Ping { room: k, name: m.name.clone(), pic: String::new(), text });
                             }
@@ -636,14 +642,10 @@ impl Social {
                     c.msgs.sort_by_key(|m| m.id);
                     let extra = c.msgs.len().saturating_sub(300);
                     c.msgs.drain(..extra);
-                    if let Some(m) = last.filter(|m| now && m.from != mine && !seen) {
-                        c.unread += 1;
-                        if matches!(k, Room::Pm(_)) {
-                            note = match Code::find(&m.text) {
-                                Some(_) => Some(format!("{} sent you a replay", m.name)),
-                                None => Some(format!("{}: {}", m.name, m.text.chars().take(80).collect::<String>())),
-                            };
-                        }
+                    c.unread += last.is_some_and(|m| now && m.from != mine && !seen) as u32;
+                    if told > 0 {
+                        self.told = told;
+                        config::save("told.json", &told);
                     }
                     for mut p in pings {
                         // The message itself comes without the picture.
@@ -705,10 +707,13 @@ impl Social {
         self.chats.iter().filter(|c| matches!(c.0, Room::Pm(_))).map(|c| c.1.unread).sum()
     }
     fn chat(&mut self, k: Room) -> &mut Chat {
-        if !self.order.contains(&k) {
-            self.order.push(k);
+        Self::chat_in(&mut self.order, &mut self.chats, k)
+    }
+    fn chat_in<'a>(order: &mut Vec<Room>, chats: &'a mut HashMap<Room, Chat>, k: Room) -> &'a mut Chat {
+        if !order.contains(&k) {
+            order.push(k);
         }
-        self.chats.entry(k).or_insert_with(|| Chat { limit: 450, ..Default::default() })
+        chats.entry(k).or_insert_with(|| Chat { limit: 450, ..Default::default() })
     }
     fn send(&self, c: Cmd) {
         if let Some(t) = &self.tx {

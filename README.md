@@ -25,7 +25,7 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. pp cou
 
 **Send a replay to a friend** in two clicks, right after a play. They get a code in the osu! chat, and their HUD turns it into a Download button.
 
-Also: autoplay of any map before you play it, mistakes that repeat in many replays, a music player with your maps, friends and chat with notifications, 6 backgrounds and any accent color.
+Also: autoplay of a map before you play it, mistakes that repeat in many replays, a music player with your maps, friends and chat with notifications, 6 backgrounds and any accent color.
 
 *The screenshots show made-up maps and players.*
 
@@ -39,7 +39,7 @@ Sign-in is optional. It adds your top 100, search over all maps, friends and cha
 
 The launcher looks for a new version on GitHub and installs it in one click. It accepts only versions signed by the author.
 
-While you play, the launcher waits in the tray. Trainer and Watch autoplay from the overlay open in it.
+While you play, the launcher waits in the tray. Trainer and Watch autoplay from the overlay open in it. "Start with osu!" keeps one small `osu-hud` process that waits for the game; "Close everything" in the tray menu ends it too.
 
 ## Good to know
 

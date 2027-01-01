@@ -89,6 +89,13 @@ fn mods_effect() {
     assert_eq!(name(HD | NC | DT | 1), "HDNC");
     assert_eq!(Class::of(HD | DT | NC), Some(Class::DT));
 }
+fn new_map(id: i32, set: i32) -> String {
+    let mut t = format!("osu file format v14\n\n[General]\nAudioFilename: Song.mp3\nMode: 0\n\n[Metadata]\nTitle:New\nArtist:A\nCreator:C\nVersion:x\nTags:stream\nBeatmapID:{id}\nBeatmapSetID:{set}\n\n[Difficulty]\nHPDrainRate:5\nCircleSize:4\nOverallDifficulty:8\nApproachRate:9\nSliderMultiplier:1.4\nSliderTickRate:1\n\n[TimingPoints]\n0,300,4,2,1,50,1,0\n\n[HitObjects]\n");
+    for i in 0..30 {
+        t += &format!("{},{},{},1,0\n", if i % 2 == 0 { 100 } else { 400 }, 100 + i * 5, 300 + i * 300);
+    }
+    t
+}
 #[test]
 fn library_flow() {
     let d = tmp("lib");
@@ -101,16 +108,69 @@ fn library_flow() {
     assert_eq!(l.check(10), Status::Installed);
     assert_eq!(l.check(30), Status::Missing, "the folder is gone, the database still has it");
     assert_eq!(l.check(20), Status::Missing);
+    // A browser makes an empty file first.
     fs::write(dl.join("20 A - S.osz"), "").unwrap();
+    assert_eq!(l.check(20), Status::Missing);
+    let map = new_map(77, 20);
+    let osz = crate::zip::write(&[("a [x].osu".into(), map.clone().into()), ("Song.mp3".into(), vec![1])]);
+    fs::write(dl.join("20 A - S.osz"), &osz).unwrap();
     assert_eq!(l.check(20), Status::Downloaded);
-    fs::write(songs.join("20 A - S.osz"), "").unwrap();
+    fs::write(songs.join("20 A - S.osz"), &osz).unwrap();
     assert_eq!(l.check(20), Status::InSongs);
+    assert_eq!((l.full().len(), l.source(20, 77, "")), (1, Some(songs.join("20 A - S.osz"))));
     fs::remove_file(songs.join("20 A - S.osz")).unwrap();
-    fs::create_dir(songs.join("20 A - S")).unwrap();
+    fs::remove_file(dl.join("20 A - S.osz")).unwrap();
+    // osu! unpacks the map: first the folder, then the map, then the song. It is not installed before the end.
+    let dir = songs.join("20 A - S");
+    fs::create_dir(&dir).unwrap();
     assert!(l.changed());
     assert_eq!(l.rescan(), 1);
-    assert!(!l.changed());
-    assert_eq!(l.status(20), Status::Installed);
+    assert_eq!((l.status(20), l.waits()), (Status::Missing, true));
+    fs::write(dir.join("a [x].osu"), &map).unwrap();
+    l.rescan();
+    assert_eq!((l.status(20), l.osu_file(77, ""), l.source(20, 77, "")), (Status::Missing, None, None));
+    fs::write(dir.join("Song.mp3"), [1]).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(l.changed());
+    let v = l.version;
+    l.rescan();
+    assert!(l.version > v && !l.changed() && !l.waits());
+    // osu!.db still knows nothing about it, but everything is here.
+    let file = dir.join("a [x].osu");
+    assert_eq!((l.status(20), l.osu_file(77, ""), l.source(20, 77, "")), (Status::Installed, Some(file.clone()), Some(file.clone())));
+    assert_eq!(crate::library::auto_file(file.clone(), 77), Some(file.clone()));
+    let m = l.by_md5(&format!("{:x}", md5::compute(&map))).unwrap();
+    assert_eq!((&*m.title, &*m.version, m.set, m.circles, m.length, m.bpm), ("New", "x", 20, 30, 9, 200.));
+    assert!(m.stars[0] > 0.5 && m.stars[2] > m.stars[0]);
+    let v = l.version;
+    l.rescan();
+    assert_eq!(l.version, v, "nothing new");
+    // osu! was closed: now the map is in the database, once.
+    fs::write(d.join("osu!.db"), db(&[1, 2, 3], 20250115)).unwrap();
+    assert!(l.changed());
+    l.rescan();
+    assert_eq!((l.status(20), l.db.maps.iter().filter(|m| m.set == 20).count()), (Status::Installed, 1), "osu! wrote the list after the folder, so the list is right");
+    fs::remove_file(&file).unwrap();
+    assert_eq!(crate::library::auto_file(file, 77), None);
+    // Another program adds a difficulty to a map that osu! knows.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    fs::write(dir.join("?"), &map).unwrap();
+    fs::write(dir.join("b.osu"), new_map(78, 20)).unwrap();
+    l.rescan();
+    assert_eq!((l.status(20), l.osu_file(78, ""), l.db.maps.len()), (Status::Installed, Some(dir.join("b.osu")), 4));
+    // A folder that was left after the map was deleted, and a map whose song never came.
+    let (left, mute) = (songs.join("40 A - S"), songs.join("50 A - S"));
+    fs::create_dir(&left).unwrap();
+    fs::create_dir(&mute).unwrap();
+    fs::write(mute.join("m.osu"), new_map(5, 50)).unwrap();
+    l.rescan();
+    assert_eq!((l.status(40), l.status(50), l.waits()), (Status::Missing, Status::Missing, true));
+    for f in [&left, &mute] {
+        fs::File::open(f).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(600)).unwrap();
+    }
+    l.rescan();
+    assert_eq!((l.status(40), l.status(50), l.waits()), (Status::Missing, Status::Installed, false));
+    assert_eq!(l.source(50, 5, "").and_then(|f| crate::library::auto_file(f, 5)), None, "no autoplay without a song");
     fs::write(d.join("osu!.me.cfg"), "Username = x\nBeatmapDirectory = Other\n").unwrap();
     assert!(Library::open(d.clone(), None).songs.ends_with("Other"));
     fs::remove_dir_all(d).unwrap();

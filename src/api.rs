@@ -144,9 +144,15 @@ impl Api {
         body["client_id"] = json!(self.auth.client_id.parse::<u64>().unwrap_or(0));
         body["client_secret"] = json!(self.auth.client_secret);
         let refresh = body["grant_type"] == "refresh_token";
+        let _turn = crate::win::turn();
         if refresh {
             // The launcher and the overlay share one sign-in. If the other one has renewed the key, the old one no longer works.
             let disk = Auth::load();
+            // The player has signed out in the launcher: the overlay must not bring the sign-in back.
+            if cfg!(windows) && disk.refresh.is_empty() && !self.auth.refresh.is_empty() {
+                (self.auth.access, self.auth.refresh) = Default::default();
+                bail!("not signed in to osu!");
+            }
             if disk.refresh != self.auth.refresh && !disk.refresh.is_empty() {
                 self.auth = disk;
                 if now() < self.auth.expires {
@@ -157,7 +163,8 @@ impl Api {
         }
         let (st, v) = self.http.post(&format!("{}/oauth/token", base()), body)?;
         if st != 200 {
-            if refresh && (400..429).contains(&st) {
+            // Only osu! itself can say that the key is bad. A proxy or a guard page is not a reason to sign out.
+            if refresh && matches!(st, 400 | 401) && v["error"].is_string() {
                 (self.auth.access, self.auth.refresh) = Default::default();
                 let _ = self.auth.save();
             }

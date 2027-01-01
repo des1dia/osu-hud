@@ -17,6 +17,7 @@ START
   Tray:   the close button asks if the launcher should hide in the tray or close. There is always
           one launcher: Trainer and Watch autoplay from the overlay open in it.
           Click the icon to open it, right click to close it. Settings, "Close button".
+          "Close everything" also ends the overlay and the small process of "Start with osu!".
   Exit:   the HUD closes a few seconds after osu!. The red "Stop HUD" button does it at once.
           Settings, "When osu! closes": open the launcher again or close everything.
 
@@ -71,9 +72,9 @@ LAUNCHER
   Home      music player with your maps, by genre
   Maps      All, Installed, Not installed. "Filters" has stars, genre and style
   Replays   your replays by year. "My mistakes" shows what goes wrong again and again
-  Friends   who is online, chat and channels (sign-in needed). While the launcher is in the tray,
-            a private message shows a card on the screen, but not over a map that you play. A click
-            opens the chat. Settings, "Messages in the tray"
+  Friends   who is online, chat and channels (sign-in needed). A private message shows a card on the
+            desktop, whether the launcher is open, minimized or in the tray. While osu! is on the
+            screen there is no card: the game shows messages itself. Settings, "Chat messages"
   Settings  folder, account, overlay, theme, size, version
 
   Search understands words and conditions:
@@ -103,9 +104,10 @@ NOSTALGIA
 
 
 AUTOPLAY
-  Watch any map before you play it: "Autoplay" on a cover or "Watch autoplay" on the map page.
+  Watch a map before you play it: "Autoplay" on a cover or "Watch autoplay" on the map page.
   "Hard parts" lists the hardest places. Click one to loop it.
-  A map that is not installed plays without music.
+  The button is there when the map and its song are on your computer: the map is installed, or its
+  .osz file is in Downloads.
 
 
 TRAINER
@@ -143,8 +145,9 @@ GOOD TO KNOW
   during a map. Turn it off: Settings, "Open a map in osu!", "With a link".
   "Fullscreen" mode attaches to osu!, like the Steam overlay does. osu! has not approved this,
   so the risk is yours. "Borderless or windowed" mode does not touch the game.
-  "Start with osu!" adds a small process to Windows startup. It waits for osu! and always stays in
-  Task Manager. Turn it off before you move or delete osu-hud.exe.
+  "Start with osu!" adds a small process to Windows startup. It waits for osu! and stays in
+  Task Manager until "Close everything" in the menu of the tray icon. Turn it off before you move
+  or delete osu-hud.exe.
   osu! allows chat only to an OAuth application of your own account. The guide is in Settings.
   The HUD talks only to osu!, to GitHub for updates and, when you share or download a replay, to the
   relays and the address service of iroh.

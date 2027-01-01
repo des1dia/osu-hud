@@ -16,7 +16,8 @@ pub fn load<T: DeserializeOwned + Default>(name: &str) -> T {
 fn write(name: &str, data: &[u8]) -> Result<()> {
     let dir = data_dir();
     fs::create_dir_all(&dir)?;
-    let tmp = dir.join(format!("{name}.tmp"));
+    // The launcher and the overlay may save the same file at the same moment.
+    let tmp = dir.join(format!("{name}.{}-{:?}.tmp", std::process::id(), std::thread::current().id()));
     fs::write(&tmp, data)?;
     fs::rename(tmp, dir.join(name))?;
     Ok(())

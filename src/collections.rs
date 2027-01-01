@@ -68,7 +68,9 @@ struct Queue {
     osu: PathBuf,
     list: Vec<Collection>,
 }
+static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 pub fn queue(osu: &Path, c: Collection) {
+    let _one = ONE.lock();
     let mut q: Queue = config::load(QUEUE);
     q.osu = osu.into();
     let fresh = c.fresh;
@@ -80,7 +82,6 @@ pub fn waits() -> bool {
     !config::load::<Queue>(QUEUE).list.is_empty()
 }
 pub fn flush() -> Result<usize> {
-    static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     let _one = ONE.lock();
     let q: Queue = config::load(QUEUE);
     if q.list.is_empty() || win::find_osu().is_some() {

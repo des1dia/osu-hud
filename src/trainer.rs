@@ -1,5 +1,5 @@
 //! A copy of an installed map with another speed, AR, OD, CS and HP. It goes to osu! as a separate unranked set.
-use crate::{audio, config, library, player, practice::{beat, rest, split}, win, zip};
+use crate::{audio, config, library, practice::{beat, rest, split}, win, zip};
 use anyhow::{Context, Result, ensure};
 use rosu_pp::osu::Osu;
 use serde::{Deserialize, Serialize};
@@ -187,18 +187,18 @@ pub fn look(raw: &str, w: &Want, b: &Base) -> Option<Look> {
     Some(Look { stars: d.stars as f32, length: (len / 1000.) as f32 / crate::mods::rate(w.mods()), pp })
 }
 /// Files of the new set: the map, the music, the background and the map's own hitsounds. `ms` — how much later the music plays.
-pub fn build(file: &Path, w: &Want, ms: f64) -> Result<Vec<(String, Vec<u8>)>> {
+pub fn build(osu: &Path, file: &Path, w: &Want, ms: f64) -> Result<Vec<(String, Vec<u8>)>> {
     let raw = std::fs::read(file).context("cannot read the map file")?;
     let b = base(&raw).context("cannot read the map file")?;
     let raw = String::from_utf8_lossy(&raw);
     let raw = raw.trim_start_matches('\u{feff}');
     let dir = file.parent().context("the map has no folder")?;
-    let song = player::audio_file(file).context("the map has no music file")?;
-    let bytes = std::fs::read(&song).context("cannot read the music")?;
+    let (ext, bytes) = crate::song::song(file, osu, crate::practice::WAIT)?;
+    let song = crate::song::beside(dir, raw);
     let k = w.file_rate();
     // Without a speed change the music is copied as it is: nothing to lose.
     let (audio, bytes) = if (k - 1.).abs() < 1e-6 {
-        (format!("audio.{}", song.extension().map_or("mp3".into(), |e| e.to_string_lossy().to_lowercase())), bytes)
+        (format!("audio.{ext}"), bytes)
     } else {
         let (rate, mut pcm) = audio::pcm(bytes).context("cannot decode the music")?;
         let n = (ms / 1000. * k * rate as f64) as i64;
@@ -222,7 +222,7 @@ pub fn build(file: &Path, w: &Want, ms: f64) -> Result<Vec<(String, Vec<u8>)>> {
     for f in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = f.file_name().to_string_lossy().into_owned();
         let low = n.to_lowercase();
-        let sound = [".wav", ".ogg", ".mp3"].iter().any(|e| low.ends_with(e)) && f.path() != song && (["normal-", "soft-", "drum-"].iter().any(|p| low.starts_with(p)) || named(&n));
+        let sound = [".wav", ".ogg", ".mp3"].iter().any(|e| low.ends_with(e)) && Some(f.path()) != song && (["normal-", "soft-", "drum-"].iter().any(|p| low.starts_with(p)) || named(&n));
         if sound && f.metadata().is_ok_and(|m| m.len() < 2 << 20) {
             out.push((n, std::fs::read(f.path())?));
         }
@@ -231,7 +231,7 @@ pub fn build(file: &Path, w: &Want, ms: f64) -> Result<Vec<(String, Vec<u8>)>> {
 }
 /// Makes the map and hands it to osu!, which adds and opens it by itself.
 pub fn send(osu: &Path, file: &Path, w: &Want, ms: f64) -> Result<String> {
-    let files = build(file, w, ms)?;
+    let files = build(osu, file, w, ms)?;
     let t = String::from_utf8_lossy(&files[0].1).into_owned();
     let get = |k: &str| t.lines().find_map(|l| l.strip_prefix(k)).unwrap_or("").trim().to_owned();
     let name = win::file_name(&format!("{} - {} ({})", get("Artist:"), get("Title:"), get("Version:")));
@@ -254,10 +254,10 @@ pub fn import(osu: &Path, folder: &str, name: &str, files: &[(String, Vec<u8>)])
     win::osu(osu, Some(f.display().to_string()))
 }
 /// Unpacked copy for the viewer. Returns the map file.
-pub fn preview(file: &Path, w: &Want, ms: f64) -> Result<PathBuf> {
+pub fn preview(osu: &Path, file: &Path, w: &Want, ms: f64) -> Result<PathBuf> {
     let dir = config::data_dir().join("trainer").join("preview");
     let _ = std::fs::remove_dir_all(&dir);
-    let files = build(file, w, ms)?;
+    let files = build(osu, file, w, ms)?;
     for (n, b) in &files {
         let f = library::inside(&dir, n).context("bad file name")?;
         std::fs::create_dir_all(f.parent().unwrap())?;
@@ -332,7 +332,7 @@ fn real_maps() {
 fn whole() {
     let Ok(f) = std::env::var("HUD_OSZ") else { return };
     let t = std::time::Instant::now();
-    let l = build(Path::new(&f), &Want { speed: 120, ..Default::default() }, 0.).unwrap();
+    let l = build(Path::new(""), Path::new(&f), &Want { speed: 120, ..Default::default() }, 0.).unwrap();
     println!("{:?} in {:?}", l.iter().map(|x| (&x.0, x.1.len() / 1024)).collect::<Vec<_>>(), t.elapsed());
     std::fs::write(std::env::var("HUD_OUT").unwrap(), zip::write(&l)).unwrap();
 }

@@ -50,8 +50,10 @@ pub struct Local {
     pub maps: usize,
     pub error: Option<String>,
     pub supporter: bool,
-    pub sets: Vec<LocalSet>,
+    pub sets: std::sync::Arc<Vec<LocalSet>>,
     pub status: HashMap<i32, (Status, Option<PathBuf>)>,
+    /// Sets that are not installed, but whose archive has the map and the song.
+    pub full: std::collections::HashSet<i32>,
 }
 pub struct LocalSet {
     pub set: Set,
@@ -143,24 +145,38 @@ fn local(l: &Library) -> Local {
     let past: HashMap<i32, crate::nostalgia::Past> = crate::nostalgia::local(l).into_iter().map(|p| (p.set, p)).collect();
     let mut by: HashMap<&str, LocalSet> = HashMap::new();
     for m in l.db.maps.iter().filter(|m| m.id > 0 && m.stars[0] > 0. && l.status(m.set) == Status::Installed) {
-        let file = l.songs.join(&*m.folder).join(&*m.file);
-        let e = by.entry(&m.folder).or_insert_with(|| {
-            let status = match m.status {
-                4 => "ranked",
-                5 => "approved",
-                6 => "qualified",
-                7 => "loved",
-                _ => "",
-            };
-            LocalSet { set: Set { id: m.set, title: m.title.to_string(), artist: m.artist.to_string(), creator: m.creator.to_string(), status: status.into(), genre: m.genre, hay: format!("{} {} {} {}", m.title, m.artist, m.creator, m.tags).to_lowercase(), ..Default::default() }, file: file.clone(), unplayed: true, past: past.get(&m.set).copied() }
-        });
-        e.unplayed &= m.unplayed;
-        e.set.diffs.push(Diff { id: m.id, version: m.version.to_string(), stars: m.stars[0], ar: m.ar, od: m.od, cs: m.cs, hp: m.hp, bpm: m.bpm, length: m.length, md5: m.md5.to_string(), circles: m.circles as u32, sliders: m.sliders as u32, file: Some(file), ..Default::default() });
+        add(by.entry(&m.folder), m, l.songs.join(&*m.folder).join(&*m.file), &past);
     }
     let mut sets: Vec<LocalSet> = by.into_values().collect();
     sets.iter_mut().for_each(|s| s.set.diffs.sort_by(|a, b| a.stars.total_cmp(&b.stars)));
     sets.sort_by_key(|s| std::cmp::Reverse(s.set.id));
-    Local { dir: l.dir.clone(), maps: l.db.maps.len(), error: l.error.clone(), supporter: l.db.supporter, sets, status: l.known() }
+    Local { dir: l.dir.clone(), maps: l.db.maps.len(), error: l.error.clone(), supporter: l.db.supporter, sets: sets.into(), status: l.known(), full: l.full() }
+}
+/// The set in this folder, read from its files: osu! has not told about it yet.
+pub fn from_folder(dir: &Path) -> Option<LocalSet> {
+    let name = dir.file_name()?.to_string_lossy().into_owned();
+    let maps = crate::osudb::folder(dir, &name, library::set_id(&name).unwrap_or(0), &|_| false).0;
+    let mut by: HashMap<&str, LocalSet> = HashMap::new();
+    for m in &maps {
+        add(by.entry(""), m, dir.join(&*m.file), &HashMap::new());
+    }
+    let mut s = by.remove("")?;
+    s.set.diffs.sort_by(|a, b| a.stars.total_cmp(&b.stars));
+    Some(s)
+}
+fn add(e: std::collections::hash_map::Entry<&str, LocalSet>, m: &crate::osudb::Map, file: PathBuf, past: &HashMap<i32, crate::nostalgia::Past>) {
+    let e = e.or_insert_with(|| {
+        let status = match m.status {
+            4 => "ranked",
+            5 => "approved",
+            6 => "qualified",
+            7 => "loved",
+            _ => "",
+        };
+        LocalSet { set: Set { id: m.set, title: m.title.to_string(), artist: m.artist.to_string(), creator: m.creator.to_string(), status: status.into(), genre: m.genre, hay: format!("{} {} {} {}", m.title, m.artist, m.creator, m.tags).to_lowercase(), ..Default::default() }, file: file.clone(), unplayed: true, past: past.get(&m.set).copied() }
+    });
+    e.unplayed &= m.unplayed;
+    e.set.diffs.push(Diff { id: m.id, version: m.version.to_string(), stars: m.stars[0], ar: m.ar, od: m.od, cs: m.cs, hp: m.hp, bpm: m.bpm, length: m.length, md5: m.md5.to_string(), circles: m.circles as u32, sliders: m.sliders as u32, file: Some(file), ..Default::default() });
 }
 /// Replays downloaded from the website. The game folder is left alone.
 pub fn own_replays() -> PathBuf {
@@ -274,15 +290,21 @@ impl Setup {
                             ctx.request_repaint();
                         });
                     }
-                    while !l.changed() && s == stamp(&l) {
-                        std::thread::sleep(Duration::from_secs(2));
+                    // A scan that finds nothing new changes nothing: the lists are long.
+                    let mut new = false;
+                    while !new && s == stamp(&l) {
+                        std::thread::sleep(Duration::from_secs(if l.waits() { 1 } else { 2 }));
                         rest();
+                        if l.changed() {
+                            let v = l.version;
+                            l.rescan();
+                            new = l.version != v;
+                        }
                     }
-                    if l.changed() {
+                    if new {
                         break;
                     }
                 }
-                l.rescan();
             }
         });
         (self.scan, self.lib) = (Some(rx), None);
@@ -473,7 +495,7 @@ impl Setup {
                     self.store();
                 }
             });
-            row(ui, "Messages in the tray", "A private message in the osu! chat shows a card on the screen, but not over a map that you play. A click opens the chat.", |ui| {
+            row(ui, "Chat messages", "A private message in the osu! chat shows a card on the desktop, whether the launcher is open, minimized or in the tray. While osu! is on the screen there is no card: the game shows messages itself. A click opens the chat.", |ui| {
                 if seg(ui, &mut self.cfg.pings, &[(true, "Notify"), (false, "Off")]) {
                     self.store();
                 }
@@ -639,13 +661,15 @@ impl Setup {
     }
     fn start_ui(&mut self, ui: &mut egui::Ui) {
         if seg(ui, &mut self.cfg.autostart, &[(false, "Off"), (true, "On")]) {
+            // The background process reads the settings when it starts.
+            self.store();
             if let Err(e) = win::autostart(self.cfg.autostart) {
                 self.error = Some(e.to_string());
                 self.cfg.autostart = false;
+                self.store();
             }
-            self.store();
         }
-        dim(ui, "Adds a small background process to Windows startup. Turn it off before you move or delete osu-hud.exe.");
+        dim(ui, "While it is on, a small osu-hud process waits for osu! in the background. You see it in the Task Manager. To end it, turn this off, or choose Close everything in the menu of the tray icon.");
     }
     fn key_ui(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {

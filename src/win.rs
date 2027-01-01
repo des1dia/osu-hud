@@ -9,6 +9,8 @@ pub enum Call {
     /// A click on a notification.
     Note,
     Exit,
+    /// The same, and the overlay and the process that waits for osu! too.
+    All,
 }
 #[cfg(windows)]
 mod imp {
@@ -123,6 +125,15 @@ mod imp {
         pub fn alive(&self) -> bool {
             unsafe { WaitForSingleObject(self.h, 0) == WAIT_TIMEOUT }
         }
+        /// Seconds since the start.
+        fn age(&self) -> Option<f64> {
+            let mut t = [FILETIME::default(); 4];
+            let [a, b, c, d] = &mut t;
+            unsafe { GetProcessTimes(self.h, a, b, c, d).ok()? };
+            let now = unsafe { windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime() };
+            let n = |t: FILETIME| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+            Some(n(now).saturating_sub(n(t[0])) as f64 / 1e7)
+        }
         pub fn path(&self) -> Option<PathBuf> {
             let (mut b, mut n) = ([0u16; 1024], 1024);
             unsafe { QueryFullProcessImageNameW(self.h, PROCESS_NAME_WIN32, windows::core::PWSTR(b.as_mut_ptr()), &mut n).ok()? };
@@ -181,17 +192,9 @@ mod imp {
         }
         (!found.1.is_invalid()).then_some(found.1)
     }
-    /// Not the time for notifications: a game owns the whole screen, or a map is being played.
-    /// osu! writes the name of the map into the title of its window, so the memory of the game is not needed for this.
+    /// Not the time for notifications: another program owns the whole screen.
     pub fn quiet() -> bool {
-        use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
-        if unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE) {
-            return true;
-        }
-        let Some(w) = find_osu().and_then(window) else { return false };
-        let mut t = [0u16; 128];
-        let n = unsafe { GetWindowTextW(w, &mut t) } as usize;
-        String::from_utf16_lossy(&t[..n]).contains(" - ")
+        unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE)
     }
     pub fn raise(pid: u32) {
         use windows::Win32::UI::WindowsAndMessaging::*;
@@ -263,6 +266,10 @@ mod imp {
     const NAME: PCWSTR = w!("osu! HUD");
     /// Waits for osu!stable and starts the overlay. Never touches game memory.
     pub fn watch() {
+        // The startup entry may be older than the settings.
+        if !crate::config::load::<crate::config::Config>("config.json").autostart {
+            return;
+        }
         unsafe {
             let Ok(h) = CreateEventW(None, true, false, WATCH) else { return };
             if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -276,6 +283,9 @@ mod imp {
                         return;
                     }
                     let cfg: crate::config::Config = crate::config::load("config.json");
+                    if !cfg.autostart {
+                        return;
+                    }
                     if !overlay_running() && !cfg.no_hud {
                         if let Ok(e) = std::env::current_exe() {
                             let _ = std::process::Command::new(e).args(["--overlay", "--quiet"]).spawn();
@@ -283,6 +293,39 @@ mod imp {
                     }
                 }
                 seen = pid;
+            }
+        }
+    }
+    pub fn watching() -> bool {
+        unsafe { OpenEventW(EVENT_MODIFY_STATE, false, WATCH).map(|h| { let _ = CloseHandle(h); }).is_ok() }
+    }
+    /// Ends everything that this program runs in the background: the overlay and the process that waits for osu!.
+    pub fn stop_all() {
+        stop_overlay();
+        stop_watch();
+    }
+    /// The player closes the launcher. If nothing of ours should run any more, nothing does: a process that is stuck is ended too.
+    pub fn leave() -> ! {
+        if !overlay_running() && !watching() {
+            strays();
+        }
+        exit()
+    }
+    /// Ends other processes of this very program file. New ones are left alone: they may be starting right now.
+    fn strays() {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let Some(name) = exe.file_name().map(|n| n.to_string_lossy().into_owned()) else { return };
+        for id in processes(&name).into_iter().filter(|id| *id != std::process::id()) {
+            let Ok(p) = Process::open(id) else { continue };
+            if p.path().is_none_or(|p| !p.to_string_lossy().eq_ignore_ascii_case(&exe.to_string_lossy())) || p.age().is_none_or(|a| a < 10.) {
+                continue;
+            }
+            unsafe {
+                if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, id) {
+                    let ok = TerminateProcess(h, 0).is_ok();
+                    let _ = CloseHandle(h);
+                    crate::config::log(&format!("A process {id} was left behind: {}", if ok { "ended" } else { "could not end it" }));
+                }
             }
         }
     }
@@ -333,6 +376,9 @@ mod imp {
         static AGAIN: OnceLock<u32> = OnceLock::new();
         /// 0: no icon, 1: the icon is in the tray.
         static SHOWN: AtomicIsize = AtomicIsize::new(0);
+        /// Calls that were sent and that the launcher has answered.
+        static SENT: AtomicIsize = AtomicIsize::new(0);
+        static DONE: AtomicIsize = AtomicIsize::new(0);
         use super::super::Call;
 
         fn home() -> Option<HWND> {
@@ -361,7 +407,15 @@ mod imp {
             unsafe {
                 let Ok(m) = CreatePopupMenu() else { return };
                 let _ = AppendMenuW(m, MF_STRING, 1, w!("Open osu! HUD"));
-                let _ = AppendMenuW(m, MF_STRING, 2, w!("Close"));
+                // Something else is running too: say so, or the process in the Task Manager is a surprise.
+                let (hud, wait) = (super::overlay_running(), super::watching());
+                if hud || wait {
+                    let t = if hud { w!("Close the launcher, keep the overlay") } else { w!("Close the launcher, wait for osu!") };
+                    let _ = AppendMenuW(m, MF_STRING, 2, t);
+                    let _ = AppendMenuW(m, MF_STRING, 3, w!("Close everything"));
+                } else {
+                    let _ = AppendMenuW(m, MF_STRING, 2, w!("Close"));
+                }
                 let _ = SetMenuDefaultItem(m, 1, 0);
                 let mut p = POINT::default();
                 let _ = GetCursorPos(&mut p);
@@ -372,14 +426,37 @@ mod imp {
                 match k.0 {
                     1 => call(Call::Show),
                     2 => call(Call::Exit),
+                    3 => call(Call::All),
                     _ => {}
                 }
             }
         }
         fn call(c: Call) {
-            if let Some(f) = ON.get() {
-                f(c);
+            let Some(f) = ON.get() else { return };
+            let n = SENT.fetch_add(1, Ordering::AcqRel) + 1;
+            let end = matches!(c, Call::Exit | Call::All);
+            let again = if let Call::Args(a) = &c { a.clone() } else { vec![] };
+            f(c);
+            if SHOWN.load(Ordering::Acquire) == 0 {
+                return;
             }
+            // A launcher in the tray has no window that could show that it is stuck. Then it ends here, and a new one takes the work.
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(6));
+                if DONE.load(Ordering::Acquire) >= n || crate::export::busy() {
+                    return;
+                }
+                crate::config::log("The launcher in the tray did not answer, so it was closed");
+                close();
+                if !end && let Ok(e) = std::env::current_exe() {
+                    let _ = std::process::Command::new(e).args(again).spawn();
+                }
+                super::exit()
+            });
+        }
+        /// The launcher has taken a call.
+        pub fn done() {
+            DONE.fetch_add(1, Ordering::AcqRel);
         }
         unsafe extern "system" fn takes(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
             match m {
@@ -426,7 +503,7 @@ mod imp {
                 let c = WNDCLASSW { lpfnWndProc: Some(takes), hInstance: me.into(), lpszClassName: CLASS, ..Default::default() };
                 RegisterClassW(&c);
                 let _ = AGAIN.set(RegisterWindowMessageW(w!("TaskbarCreated")));
-                let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE::default(), CLASS, w!("osu-hud-launcher"), WS_POPUP, 0, 0, 0, 0, None, None, Some(me.into()), None) else { return };
+                let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE::default(), CLASS, CLASS, WS_POPUP, 0, 0, 0, 0, None, None, Some(me.into()), None) else { return };
                 HOME.store(h.0 as isize, Ordering::Release);
                 let mut m = MSG::default();
                 while GetMessageW(&mut m, None, 0, 0).0 > 0 {
@@ -457,7 +534,7 @@ mod imp {
             }
         }
     }
-    pub use port::{listen, tell, tray, close as close_port};
+    pub use port::{listen, tell, tray, done, close as close_port};
     /// Gives memory back to Windows. What is needed comes back by itself.
     pub fn trim() {
         let _ = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
@@ -476,6 +553,13 @@ mod imp {
         unsafe {
             let h = Held(CreateMutexW(None, false, w!("Local\\osu-hud-share")).ok()?);
             matches!(WaitForSingleObject(h.0, 0), WAIT_OBJECT_0 | WAIT_ABANDONED).then(|| Lock(h))
+        }
+    }
+    /// One program at a time asks osu! for a new key: the old key stops working at that moment.
+    pub fn turn() -> Option<Lock> {
+        unsafe {
+            let h = Held(CreateMutexW(None, false, w!("Local\\osu-hud-key")).ok()?);
+            matches!(WaitForSingleObject(h.0, 30_000), WAIT_OBJECT_0 | WAIT_ABANDONED).then(|| Lock(h))
         }
     }
     pub struct Lock(Held);
@@ -556,6 +640,17 @@ mod imp {
     pub fn reveal(_: &std::path::Path) {}
     pub fn launcher_mark() {}
     pub fn listen(_: Box<dyn Fn(super::Call) + Send + Sync>) {}
+    pub fn done() {}
+    pub fn watching() -> bool {
+        false
+    }
+    pub fn stop_all() {}
+    pub fn leave() -> ! {
+        exit()
+    }
+    pub fn turn() -> Option<Held> {
+        None
+    }
     pub fn tell(_: &[String]) -> bool {
         false
     }

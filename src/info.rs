@@ -165,7 +165,9 @@ type Calc = Option<([f32; 4], f32)>;
 pub struct Info {
     pub set: Set,
     sel: usize,
-    mods: u32,
+    pub mods: u32,
+    /// Are the map and the song here, so that autoplay can play them? It is asked again when the key changes.
+    can: Option<((usize, Status, bool, usize), bool)>,
     calc: HashMap<(i32, u32), Option<Calc>>,
     tx: mpsc::Sender<(Diff, u32)>,
     rx: mpsc::Receiver<(i32, u32, Calc)>,
@@ -180,7 +182,7 @@ impl Info {
                         (d.combo, d.plays, d.passes) = (w.combo, w.plays, w.passes);
                     }
                 }
-                Set { plays: web.plays, favs: web.favs, day: web.day, ..o }
+                Set { plays: web.plays, favs: web.favs, day: web.day, status: if o.status.is_empty() { web.status } else { o.status.clone() }, ..o }
             }
             None => web,
         };
@@ -198,7 +200,11 @@ impl Info {
             }
         });
         let sel = set.diffs.iter().position(|d| d.id == map).unwrap_or(set.diffs.len().saturating_sub(1));
-        Self { set, sel, mods: 0, calc: HashMap::new(), tx, rx, train: None }
+        Self { set, sel, mods: 0, can: None, calc: HashMap::new(), tx, rx, train: None }
+    }
+    /// The same mods as before.
+    pub fn with(self, mods: u32) -> Self {
+        Self { mods, ..self }
     }
     pub fn open_trainer(&mut self, ctx: &egui::Context) {
         let want = self.train.as_ref().map_or_else(Want::default, |t| Want { set: [None; 4], ..t.want });
@@ -207,10 +213,16 @@ impl Info {
     pub fn diff(&self) -> Option<&Diff> {
         self.set.diffs.get(self.sel)
     }
-    pub fn show(&mut self, ui: &mut Ui, images: &mut Images, st: Status, waiting: bool, direct: bool, listening: bool, busy: bool, offset: &mut f32, reps: &[&Rep]) -> Option<Ask> {
+    pub fn show(&mut self, ui: &mut Ui, images: &mut Images, st: Status, full: bool, waiting: bool, direct: bool, listening: bool, busy: bool, offset: &mut f32, reps: &[&Rep]) -> Option<Ask> {
         for (id, m, r) in self.rx.try_iter() {
             self.calc.insert((id, m), Some(r));
         }
+        let key = (self.sel, st, full, self.calc.len());
+        if self.can.is_none_or(|c| c.0 != key) {
+            let can = self.diff().is_some_and(|d| d.file.as_ref().map_or(full && d.id > 0, |f| crate::library::playable(f)));
+            self.can = Some((key, can));
+        }
+        let can = self.can.is_some_and(|c| c.1);
         let mut ask = ui.button("‹  Back").clicked().then_some(Ask::Back);
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             ask = Some(Ask::Back);
@@ -258,8 +270,7 @@ impl Info {
             if main_button(ui, label, true) {
                 ask = Some(Ask::Get);
             }
-            let osu = self.diff().is_some_and(|d| d.id > 0 || d.file.is_some());
-            if osu && ui.button("Watch autoplay").clicked() {
+            if can && ui.button("Watch autoplay").clicked() {
                 ask = Some(Ask::Auto(self.mods));
             }
             if self.diff().is_some_and(|d| d.file.is_some()) {

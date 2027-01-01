@@ -1,7 +1,6 @@
 //! The Maps panel of the overlay: picks for the player, search, forgotten maps and pools.
 use crate::{
     analyzer::{Analysis, Skill, Skills},
-    config,
     ends::{Hold, Line},
     engine::State,
     find::Style,
@@ -492,14 +491,15 @@ fn card(ui: &mut Ui, i: &Item, done: bool, lit: &dyn Fn(&Tag) -> bool, images: &
         ui.painter().circle_filled(q, 10., c::green());
         ui.painter().add(egui::Shape::line(vec![q + vec2(-4.5, 0.5), q + vec2(-1.5, 3.5), q + vec2(5., -3.5)], Stroke::new(2.2, c::ink())));
     }
-    let auto = ui.interact(Rect::from_center_size(eye, Vec2::splat(30.)), ui.id().with(("auto", i.id, i.set)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Watch autoplay in the launcher");
-    if hot || auto.hovered() {
-        ui.painter().circle_filled(eye, 12., if auto.hovered() { c::accent() } else { c::shade().gamma_multiply(0.8) });
-        icon(ui.painter(), eye, Icon::Play, if auto.hovered() { c::on_accent() } else { c::text() });
-    }
-    if auto.clicked() {
-        let f = i.file.clone().unwrap_or_else(|| config::data_dir().join("maps").join(format!("{}.osu", i.id)));
-        acts.push(Act::Launcher(vec!["--auto".into(), f.display().to_string()]));
+    if let Some(f) = &i.auto {
+        let auto = ui.interact(Rect::from_center_size(eye, Vec2::splat(30.)), ui.id().with(("auto", i.id, i.set)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Watch autoplay in the launcher");
+        if hot || auto.hovered() {
+            ui.painter().circle_filled(eye, 12., if auto.hovered() { c::accent() } else { c::shade().gamma_multiply(0.8) });
+            icon(ui.painter(), eye, Icon::Play, if auto.hovered() { c::on_accent() } else { c::text() });
+        }
+        if auto.clicked() {
+            acts.push(Act::Launcher(vec!["--auto".into(), f.display().to_string()]));
+        }
     }
 
     let (x, right) = (pic.max.x + 4., r.max.x - 12.);

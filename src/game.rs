@@ -217,7 +217,7 @@ impl Closing {
                     _ => Close::Wait,
                 }
             }
-            None if now > 600. => Close::Exit("osu! was not started for 10 minutes"),
+            None if now > 180. => Close::Exit("osu! was not started for 3 minutes"),
             None => Close::Wait,
         }
     }
@@ -359,8 +359,8 @@ mod tests {
         assert!(matches!(run(&[(1., on), (2., Some(false)), (13., Some(false))])[..], [Close::Wait, Close::Wait, Close::Exit(_)]));
         // osu! is still loading and has no window yet, or the window was made again.
         assert!(run(&[(1., Some(false)), (40., Some(false)), (41., on), (42., Some(false)), (43., on), (53., on)]).iter().all(|x| *x == Close::Wait));
-        assert_eq!(run(&[(599., off)]), [Close::Wait]);
-        assert!(matches!(run(&[(601., off)])[..], [Close::Exit(_)]));
+        assert_eq!(run(&[(179., off)]), [Close::Wait]);
+        assert!(matches!(run(&[(181., off)])[..], [Close::Exit(_)]));
     }
     /// A note inside a break sent rosu-pp 4.0.1 into an endless loop, see vendor/rosu-pp.
     #[test]

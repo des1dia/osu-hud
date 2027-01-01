@@ -237,6 +237,11 @@ impl Hub {
     /// `back` — bring the launcher back. Waits for nobody: other threads may be stuck with the game.
     pub fn finish(&self, why: &str, back: bool) -> ! {
         config::log(&format!("HUD stopped: {why}"));
+        // Whatever happens below, this process ends: a slow disk or a stuck launcher must not keep it.
+        thread::spawn(|| {
+            thread::sleep(Duration::from_secs(10));
+            win::exit()
+        });
         if let Err(e) = crate::collections::flush() {
             config::log(&format!("collection.db: {e:#}"));
         }
@@ -527,10 +532,26 @@ fn passed(hub: Arc<Hub>, osu: std::path::PathBuf, md5: String, map: std::path::P
         }
     });
 }
+/// All maps on the cards.
+fn cards(s: &mut State) -> impl Iterator<Item = &mut crate::recommend::Item> {
+    let State { rec, found, old, .. } = s;
+    rec.iter_mut().flat_map(|r| &mut r.items).chain(found.iter_mut().flat_map(|f| f.own.iter_mut().chain(&mut f.site))).chain(old.iter_mut().flat_map(|f| f.own.iter_mut().chain(&mut f.site)))
+}
 fn refresh(hub: &Hub, lib: &Mutex<Library>) {
+    status(hub, lib);
+    // Autoplay needs the map and its song. This reads files, so nobody waits for it.
+    let ask: std::collections::HashSet<(i32, i32, String)> = cards(&mut hub.state.lock()).filter(|i| i.auto.is_none() && i.status != Status::Missing).map(|i| (i.set, i.id, i.md5.clone())).collect();
+    for (set, id, md5) in ask {
+        let from = lib.lock().source(set, id, &md5);
+        if let Some(f) = from.and_then(|f| library::auto_file(f, id)) {
+            hub.update(|s| cards(s).filter(|i| i.id == id && i.set == set && i.status != Status::Missing).for_each(|i| i.auto = Some(f.clone())));
+        }
+    }
+}
+fn status(hub: &Hub, lib: &Mutex<Library>) {
     let l = lib.lock();
     hub.update(|s| {
-        let State { waiting, toasts, pools, rec, found, old, .. } = s;
+        let State { waiting, toasts, pools, .. } = &mut *s;
         waiting.retain(|set, name| {
             let there = l.status(*set) == Status::Installed;
             if there {
@@ -539,13 +560,19 @@ fn refresh(hub: &Hub, lib: &Mutex<Library>) {
             !there
         });
         pools.have = pools.list.iter().flat_map(|p| &p.maps).map(|m| m.set).filter(|x| l.status(*x) == Status::Installed).collect();
-        let items = rec.iter_mut().flat_map(|r| &mut r.items).chain(found.iter_mut().flat_map(|f| f.own.iter_mut().chain(&mut f.site))).chain(old.iter_mut().flat_map(|f| f.own.iter_mut().chain(&mut f.site)));
-        mark(items, &l, waiting);
+        let waiting = s.waiting.clone();
+        mark(cards(s), &l, &waiting);
     });
 }
 fn mark<'a>(items: impl Iterator<Item = &'a mut crate::recommend::Item>, l: &Library, waiting: &HashMap<i32, String>) {
     for i in items {
-        i.status = l.status(i.set);
+        let was = std::mem::replace(&mut i.status, l.status(i.set));
+        if was != i.status {
+            i.auto = None;
+            if i.status == Status::Installed {
+                i.file = l.osu_file(i.id, &i.md5);
+            }
+        }
         i.waiting = waiting.contains_key(&i.set) && i.status != Status::Installed;
     }
 }

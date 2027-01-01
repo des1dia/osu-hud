@@ -41,6 +41,7 @@ mod trends;
 mod player;
 mod session;
 mod skin;
+mod song;
 mod send;
 mod share;
 mod social;

@@ -207,6 +207,63 @@ pub fn parse_osu(buf: &[u8]) -> Result<Db> {
     Ok(db)
 }
 
+/// Maps of a folder that osu!.db does not have yet, how many map files there are, and whether all their songs are in place.
+pub fn folder(dir: &std::path::Path, name: &str, set: i32, skip: &dyn Fn(&str) -> bool) -> (Vec<Map>, usize, bool) {
+    let (mut maps, mut files, mut ready) = (vec![], 0, true);
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if !n.to_ascii_lowercase().ends_with(".osu") {
+            continue;
+        }
+        files += 1;
+        if skip(&n) {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(e.path()) else {
+            ready = false;
+            continue;
+        };
+        ready &= crate::song::beside(dir, &String::from_utf8_lossy(&raw)).is_some();
+        maps.extend(read(&raw, name, &n, set));
+    }
+    (maps, files, ready && files > 0)
+}
+/// What osu! would write into osu!.db about this file. None: another game mode, or a broken map.
+fn read(raw: &[u8], folder: &str, file: &str, set: i32) -> Option<Map> {
+    let m = rosu_pp::Beatmap::from_bytes(raw).ok().filter(|m| m.mode == rosu_pp::model::mode::GameMode::Osu && !m.hit_objects.is_empty() && m.check_suspicion().is_ok())?;
+    let text = String::from_utf8_lossy(raw);
+    let get = |k: &str| crate::song::field(&text, k).unwrap_or_default();
+    let stars = [0u32, 16, 64, 80].map(|k| rosu_pp::Difficulty::new().mods(k).lazer(false).calculate(&m).stars() as f32);
+    let (title, source, tags) = (get("Title"), get("Source"), get("Tags"));
+    let circles = m.hit_objects.iter().filter(|h| h.is_circle()).count();
+    let sliders = m.hit_objects.iter().filter(|h| h.is_slider()).count();
+    let num = |k: &str| get(k).parse::<i32>().ok().filter(|i| *i > 0);
+    Some(Map {
+        id: num("BeatmapID").unwrap_or(0),
+        set: num("BeatmapSetID").unwrap_or(set),
+        md5: format!("{:x}", md5::compute(raw)).into(),
+        artist: get("Artist").into(),
+        creator: get("Creator").into(),
+        version: get("Version").into(),
+        file: file.into(),
+        folder: folder.into(),
+        ar: m.ar,
+        od: m.od,
+        cs: m.cs,
+        hp: m.hp,
+        circles: circles.min(u16::MAX as usize) as u16,
+        sliders: sliders.min(u16::MAX as usize) as u16,
+        stars,
+        length: (m.hit_objects.last()?.start_time / 1000.).max(0.) as u32,
+        bpm: m.bpm().round() as f32,
+        unplayed: true,
+        genre: crate::genre::guess(title, source, tags),
+        tags: format!("{source} {tags}").to_lowercase().into(),
+        title: title.into(),
+        ..Default::default()
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct LocalScore {
     pub md5: Box<str>,

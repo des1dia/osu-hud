@@ -1,6 +1,6 @@
 [package]
 name = "osu-hud"
-version = "8.4.2"
+version = "8.4.3"
 edition = "2024"
 description = "Overlay and launcher for osu!stable"
 license = "MIT"
@@ -13,6 +13,7 @@ egui = "0.35"
 fastrand = "2"
 fdk-aac = "0.8"
 lzma-rs = "0.3"
+md5 = "0.7"
 miniz_oxide = "0.8"
 openh264 = "0.9.10"
 rosu-map = "0.2.2"
@@ -37,7 +38,7 @@ rfd = { version = "0.15", default-features = false }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros", "net"] }
 tungstenite = { version = "0.30", features = ["native-tls"] }
 ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_System_Time", "Win32_System_Registry", "Win32_System_Diagnostics_Debug", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_System_LibraryLoader", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_System_Time", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_System_Diagnostics_Debug", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_System_LibraryLoader", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 
 [target.'cfg(not(windows))'.dependencies]
 ureq = { version = "3", features = ["json"] }
@@ -50,9 +51,6 @@ opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = true
-
-[dev-dependencies]
-md5 = "0.7"
 
 [features]
 # For checks only: attaches to examples/fakegame instead of osu!.

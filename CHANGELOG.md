@@ -1,5 +1,27 @@
 # Changelog
 
+## 8.4.3
+
+### Added
+- **Chat messages reach you in any state of the launcher**: open, minimized or in the tray. While osu! is on the screen there is no card, because the game shows messages itself.
+- **Close everything** in the menu of the tray icon and in the closing window. It also ends the overlay and the small process that "Start with osu!" keeps in the background. Before, that process stayed without a word.
+- Autoplay of a map whose .osz file is in Downloads, with music, before you import it.
+
+### Changed
+- The Autoplay button is there only when the map **and** its song are on your computer. For other maps it is hidden.
+- New maps work at once: the HUD reads them from the Songs folder and does not wait until osu! saves its list. They appear in the launcher, in search and in the music player right away. An open map page updates itself after the install.
+
+### Fixed
+- New maps got the check mark too early: osu! was still unpacking them, or the HUD took its own copy of the map, which has no song. So autoplay was silent. The check mark now means that the map and the song are in place.
+- Practice and Trainer stopped with "cannot read the music" on a new map. They now look for the song in the archive too, and wait up to 20 seconds while osu! unpacks it.
+- The program could stay in the background after closing. Every way out now ends the process at once. A launcher that hangs in the tray is closed by itself, and a new one opens.
+- If "Start with osu!" is off, its old entry in Windows startup is removed.
+- The overlay waited 10 minutes for an osu! that did not start. Now 3 minutes.
+- The launcher and the overlay could renew the sign-in at the same moment, and you were signed out. An error page of a proxy could do the same.
+- After you signed out in the launcher, a running overlay could bring the sign-in back.
+- A download that has just begun counted as a downloaded map. A folder left after a deleted map counted as installed.
+- "Video is ready" does not cover a map you play any more.
+
 ## 8.4.2
 
 ### Changed

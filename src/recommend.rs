@@ -167,6 +167,8 @@ pub struct Item {
     pub local: bool,
     pub unplayed: bool,
     pub file: Option<std::path::PathBuf>,
+    /// What autoplay opens. None: the map or its song is not on this computer.
+    pub auto: Option<std::path::PathBuf>,
     pub status: Status,
     pub waiting: bool,
     /// How many of the wanted skills it trains.
@@ -189,6 +191,10 @@ impl Item {
         let (eff, cs, stars) = (effective(d.ar, d.od, d.bpm, d.length, k), circle(d.cs, k), d.stars * star_mul(k));
         let tags = estimate(&Row { stars, ar: eff.ar, od: eff.od, cs, bpm: eff.bpm, length: eff.length as u32, circles: d.circles, sliders: d.sliders, ..Default::default() }, eff);
         Self { id: d.id, set: s.id, md5: d.md5.clone(), title: s.title.clone(), version: d.version.clone(), mods: k, stars, estimated: k & (HR | DT) != 0, eff, cs, tags, unplayed: true, ..Default::default() }
+    }
+    pub fn find_auto(&mut self, lib: &Mutex<Library>) {
+        let f = lib.lock().source(self.set, self.id, &self.md5);
+        self.auto = f.and_then(|f| crate::library::auto_file(f, self.id));
     }
     fn entry(&self) -> Entry {
         Entry { id: self.id, set: self.set, md5: self.md5.clone(), title: self.title.clone(), version: self.version.clone(), stars: self.stars, mods: self.mods }
@@ -491,6 +497,7 @@ pub fn price(l: &mut [Item], top: &[Score], lib: &Mutex<Library>, pp: &mut PpCal
         if let Some(t) = pp.tags(&ask, c.eff, true) {
             c.tags = t;
         }
+        c.find_auto(lib);
     }
 }
 
@@ -622,6 +629,7 @@ pub fn recommend(a: &Analysis, form: Option<&Form>, top: &[Score], lib: &Mutex<L
         items
     };
     for c in &mut items {
+        c.find_auto(lib);
         let ask = Ask { id: c.id, md5: &c.md5, local: lib.lock().osu_file(c.id, &c.md5), mods: c.mods, lazer: false, acc: 0., play: None };
         if let Some(t) = pp.tags(&ask, c.eff, true) {
             c.tags = t;

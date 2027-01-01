@@ -108,7 +108,7 @@ enum Ref {
 }
 /// All sets the Maps page can show.
 struct Src {
-    own: Vec<LocalSet>,
+    own: Arc<Vec<LocalSet>>,
     pool: Vec<Set>,
     found: Option<Vec<Set>>,
     old: Vec<(Set, Past)>,
@@ -211,6 +211,8 @@ struct App {
     after: Open,
     /// Genre and play styles.
     pick: (Option<u8>, u8),
+    /// Maps on the cards that autoplay can show.
+    able: HashMap<(i32, i32), bool>,
     styles: Styles,
     styled: usize,
     ask: (String, Instant, bool),
@@ -231,8 +233,6 @@ struct App {
     calls: (mpsc::Sender<win::Call>, mpsc::Receiver<win::Call>),
     /// Only the icon in the tray is left.
     hidden: bool,
-    /// The window closes without questions.
-    leaving: bool,
     /// The question about closing is open. True: do not ask again.
     asking: Option<bool>,
     /// The window about a new version is open. True: do not show it again.
@@ -240,6 +240,8 @@ struct App {
     told: String,
     /// Whose message the last notification showed.
     pinged: Option<(Room, String)>,
+    /// What the chat has to say in the window itself.
+    note: Option<String>,
     /// A replay on its way to a friend.
     send: Option<crate::send::Picker>,
 }
@@ -290,9 +292,9 @@ pub fn run(mut open: Open) -> anyhow::Result<()> {
         config::log(&format!("collection.db: {e:#}"));
     }
     // The program may have been moved: fix the path in autostart.
-    if cfg.autostart {
-        std::thread::spawn(|| win::autostart(true).map_err(|e| config::log(&e.to_string())));
-    }
+    // If it is off, nothing may be left in the startup list either: settings can get lost, a Windows entry does not.
+    let on = cfg.autostart;
+    std::thread::spawn(move || win::autostart(on).map_err(|e| config::log(&e.to_string())));
     let vp = egui::ViewportBuilder::default().with_title("osu! HUD").with_inner_size([1180., 720.]).with_min_inner_size([860., 560.]).with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../icon.png"))?);
     eframe::run_native("osu! HUD", eframe::NativeOptions { viewport: vp, centered: true, ..Default::default() }, Box::new(move |cc| {
         theme::apply(&cc.egui_ctx);
@@ -303,7 +305,7 @@ pub fn run(mut open: Open) -> anyhow::Result<()> {
         player.mode(prefs.shuffle, prefs.repeat);
         audio.volume(Slot::Player, prefs.player, 0.);
         audio.volume(Slot::Preview, prefs.player, 0.);
-        let mut a = App { audio, player, prefs, songs: Default::default(), find: String::new(), scroll: true, info: None, view: None, opening: None, resume: false, rfind: String::new(), year: None, preview: None, set: Setup::new(&cc.egui_ctx), page: Page::Home, images: Images::new(Arc::new(move || c.request_repaint())), pool: vec![], hot: vec![], found: None, old: Old { key: (1, fastrand::u64(..)), asked: None, busy: false, note: None, web: vec![] }, net: mpsc::channel(), busy: false, net_error: None, range: (0., MAX_STAR), star: Stars::default(), cats: [Cat::Browse; 2], shelf: HashMap::new(), own: Own::All, social: Social::new(), genres: (0, None), genre: None, auto: None, text: String::new(), rev: 0, lists: Default::default(), filters: false, mistakes: false, making: None, after: Open::Nothing, pick: (None, 0), styles: Styles::load(), styled: 0, ask: (String::new(), Instant::now(), true), cursor: None, jumper: { let c = cc.egui_ctx.clone(); Jumper::new(move || c.request_repaint()) }, slide: None, fit: comfort(), waiting: HashSet::new(), toast: None, playing: false, checked: None, trends: Trends::new(), tour: None, at: None, filming: false, wizard: new.then_some(0), update_error: None, calls: mpsc::channel(), hidden: false, leaving: false, asking: None, news: None, told: String::new(), pinged: None, send: None };
+        let mut a = App { audio, player, prefs, songs: Default::default(), find: String::new(), scroll: true, info: None, view: None, opening: None, resume: false, rfind: String::new(), year: None, preview: None, set: Setup::new(&cc.egui_ctx), page: Page::Home, images: Images::new(Arc::new(move || c.request_repaint())), pool: vec![], hot: vec![], found: None, old: Old { key: (1, fastrand::u64(..)), asked: None, busy: false, note: None, web: vec![] }, net: mpsc::channel(), busy: false, net_error: None, range: (0., MAX_STAR), star: Stars::default(), cats: [Cat::Browse; 2], shelf: HashMap::new(), own: Own::All, social: Social::new(), genres: (0, None), genre: None, auto: None, text: String::new(), rev: 0, lists: Default::default(), filters: false, mistakes: false, making: None, after: Open::Nothing, pick: (None, 0), able: HashMap::new(), styles: Styles::load(), styled: 0, ask: (String::new(), Instant::now(), true), cursor: None, jumper: { let c = cc.egui_ctx.clone(); Jumper::new(move || c.request_repaint()) }, slide: None, fit: comfort(), waiting: HashSet::new(), toast: None, playing: false, checked: None, trends: Trends::new(), tour: None, at: None, filming: false, wizard: new.then_some(0), update_error: None, calls: mpsc::channel(), hidden: false, asking: None, news: None, told: String::new(), pinged: None, note: None, send: None };
         let (tx, c) = (a.calls.0.clone(), cc.egui_ctx.clone());
         crate::share::serve();
         win::listen(Box::new(move |call| {
@@ -467,8 +469,7 @@ impl App {
         if std::mem::take(&mut self.set.again) {
             self.wizard = Some(0);
         }
-        let here = self.page == Page::Friends && self.view.is_none() && self.info.is_none();
-        if let Some(t) = self.social.poll(ctx, &self.set.auth, here) {
+        if let Some(t) = self.note.take() {
             self.say(t);
         }
         if let Some((s, m)) = self.social.found.take() {
@@ -534,6 +535,13 @@ impl App {
         }
         if std::mem::take(&mut self.set.fresh) {
             self.rev += 1;
+            self.able.clear();
+            // The open map has just been installed: now its page can do everything.
+            if let Some(i) = self.info.take_if(|i| i.set.id > 0 && i.set.diffs.iter().all(|d| d.file.is_none()) && status(self.set.lib.as_ref(), i.set.id) == Status::Installed) {
+                let id = i.diff().map_or(0, |d| d.id);
+                let own = self.own(i.set.id).cloned();
+                self.info = Some(if own.is_some() { Info::new(ctx, i.set, own, id).with(i.mods) } else { i });
+            }
             let l = self.set.lib.as_ref().unwrap();
             let songs: Vec<Song> = l.sets.iter().map(|s| Song { title: s.set.title.clone(), artist: s.set.artist.clone(), search: s.set.hay.clone(), set: s.set.id, osu: s.file.clone(), length: s.set.diffs.iter().map(|d| d.length).max().unwrap_or(0), genre: s.set.genre }).collect();
             let last = songs.iter().position(|s| s.osu.display().to_string() == self.prefs.last).unwrap_or(0);
@@ -642,8 +650,7 @@ impl App {
         } else if self.set.overlay() {
             // The launcher gets out of the way to free memory. The overlay brings it back when osu! closes.
             if self.set.cfg.close == config::Close::Exit {
-                self.leaving = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                win::exit();
             } else {
                 self.hide(ctx);
             }
@@ -723,27 +730,47 @@ impl App {
         let Some(map) = map else { return self.say("The map for this replay is not installed") };
         self.start(ctx, view::Play::Replay(replay), map);
     }
-    /// Autoplay of any map. A map that is not installed is played without music.
+    /// Autoplay of an installed map, or of one whose archive is on this computer.
     fn autoplay(&mut self, ctx: &egui::Context, set: &Set, id: i32, mods: u32) {
-        let file = |d: &web::Diff| d.file.clone().or_else(|| (d.id > 0).then(|| config::data_dir().join("maps").join(format!("{}.osu", d.id))));
+        let own = self.own(set.id).filter(|s| s.diffs.iter().any(|d| d.id == id)).cloned();
+        let set = own.as_ref().unwrap_or(set);
+        let file = |d: &web::Diff| d.file.clone().or_else(|| (d.id > 0).then(|| crate::library::cached(d.id)));
         let diffs: Vec<_> = set.diffs.iter().filter_map(|d| Some((d.version.clone(), d.stars, file(d)?))).collect();
         let Some(d) = set.diffs.iter().find(|d| d.id == id).or(set.diffs.last()) else { return };
         let Some(map) = file(d) else { return };
-        if d.file.is_none() {
-            self.say("This map is not installed, so there is no music");
-        }
+        // Take the difficulties out of the archive, if that is where they are.
+        let osz = self.set.lib.as_ref().and_then(|l| l.status.get(&set.id)?.1.clone()).filter(|_| d.file.is_none());
         self.auto = Some(AutoAsk { diffs, from: None });
-        self.start(ctx, view::Play::Auto(mods), map);
+        self.start_from(ctx, view::Play::Auto(mods), map, osz);
+    }
+    fn own(&self, set: i32) -> Option<&Set> {
+        self.set.lib.iter().flat_map(|l| l.sets.iter()).map(|s| &s.set).find(|s| s.id == set && set > 0)
+    }
+    /// Are the map and its song on this computer? The answer is kept until the library changes: this reads files.
+    fn can_watch(&mut self, s: &Set, d: &web::Diff) -> bool {
+        let key = (s.id, d.id);
+        if let Some(a) = self.able.get(&key) {
+            return *a;
+        }
+        let Some(l) = &self.set.lib else { return false };
+        let file = d.file.clone().or_else(|| self.own(s.id)?.diffs.iter().find(|x| x.id == d.id)?.file.clone());
+        let a = file.map_or(d.id > 0 && l.full.contains(&s.id), |f| crate::library::playable(&f));
+        self.able.insert(key, a);
+        a
     }
     fn start(&mut self, ctx: &egui::Context, play: view::Play, map: PathBuf) {
+        self.start_from(ctx, play, map, None);
+    }
+    fn start_from(&mut self, ctx: &egui::Context, play: view::Play, map: PathBuf, osz: Option<PathBuf>) {
         let Some(osu) = self.osu_dir() else { return };
         let ((tx, rx), ctx, p) = (mpsc::channel(), ctx.clone(), self.prefs.clone());
         std::thread::spawn(move || {
             // Maps that are not installed live in our own folder under their number.
             let id = map.file_stem().and_then(|n| n.to_str()).and_then(|n| n.parse().ok()).filter(|_| !map.exists() && map.starts_with(config::data_dir()));
-            if let Some(id) = id {
-                crate::pp::PpCalc::fetch(id);
-            }
+            if let Some(id) = id
+                && osz.and_then(|f| crate::library::auto_file(f, id)).is_none() {
+                    crate::pp::PpCalc::fetch(id);
+                }
             let r = std::panic::catch_unwind(|| view::load(play, map, osu, p)).unwrap_or_else(|_| Err(anyhow::anyhow!("the file is damaged")));
             let _ = tx.send(r);
             ctx.request_repaint();
@@ -762,7 +789,7 @@ impl App {
     fn open_file(&mut self, ctx: &egui::Context, f: PathBuf) {
         match crate::osr::peek(f.clone()) {
             Ok(h) => {
-                let map = self.set.lib.iter().flat_map(|l| &l.sets).flat_map(|s| &s.set.diffs).find(|d| d.md5 == h.md5).and_then(|d| d.file.clone());
+                let map = self.set.lib.iter().flat_map(|l| l.sets.iter()).flat_map(|s| &s.set.diffs).find(|d| d.md5 == h.md5).and_then(|d| d.file.clone());
                 if map.is_none() && self.social.online() {
                     self.say("You do not have this map. Looking for it on osu!…");
                     return self.social.lookup(&h.md5);
@@ -774,7 +801,7 @@ impl App {
     }
     fn show_info(&mut self, ctx: &egui::Context, set: Set, map: i32) {
         self.stop_preview();
-        let own = self.set.lib.iter().flat_map(|l| &l.sets).find(|s| s.set.id == set.id && set.id > 0).map(|s| s.set.clone());
+        let own = self.own(set.id).cloned();
         self.info = Some(Info::new(ctx, set, own, map));
     }
 
@@ -1105,7 +1132,7 @@ impl App {
         } else {
             r.max.x
         };
-        if s.id > 0 || pick.file.is_some() {
+        if self.can_watch(s, pick) {
             let g = p.layout_no_wrap("Autoplay".into(), bold(12.5), c::text());
             let b = Rect::from_min_max(pos2(edge - g.size().x - 24., r.min.y + 10.), pos2(edge - 4., r.min.y + 36.));
             let e = ui.interact(b, ui.id().with(("auto", s.id, &s.title)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Watch a perfect play");
@@ -1119,7 +1146,11 @@ impl App {
         let c = pos2(edge - 15., r.min.y + 23.);
         let label = |t: &str, c: Color32| {
             let g = p.layout_no_wrap(t.to_owned(), FontId::proportional(12.), c::ink());
-            let b = Rect::from_min_size(pos2(edge - g.size().x - 21., r.min.y + 13.), g.size() + vec2(16., 4.));
+            let mut b = Rect::from_min_size(pos2(edge - g.size().x - 21., r.min.y + 13.), g.size() + vec2(16., 4.));
+            if b.min.x < r.min.x + 66. {
+                // No place next to the stars: a row below.
+                b = Rect::from_min_size(r.min + vec2(9., 36.), b.size());
+            }
             p.rect_filled(b, 9.5, c);
             p.galley(b.min + vec2(8., 2.), g, c::ink());
         };
@@ -1351,7 +1382,7 @@ impl App {
         self.show_file(ctx, f);
         match &mut self.info {
             Some(i) => i.open_trainer(ctx),
-            None => self.say("Restart osu! once: it has not saved this map to its list yet"),
+            None => self.say("The Trainer cannot read this map"),
         }
     }
     fn close_view(&mut self) {
@@ -1385,11 +1416,8 @@ impl App {
     fn hide(&mut self, ctx: &egui::Context) {
         self.close_view();
         self.stop_preview();
-        self.social.poll(ctx, &self.set.auth, false);
         // Nobody looks at the open chat any more: its messages must not count as read.
         self.social.leave();
-        self.social.pings.clear();
-        self.pinged = None;
         self.images.reset();
         (self.hidden, self.asking, self.info, self.send) = (true, None, None, None);
         if !win::tray(true) {
@@ -1399,7 +1427,7 @@ impl App {
         }
         if !std::mem::replace(&mut self.set.cfg.tray_told, true) {
             self.set.store();
-            self.notice(ctx, Notice { title: "osu! HUD is in the tray".into(), text: "Click the icon to open it. A right click closes it.".into(), ..Default::default() });
+            self.notice(ctx, Notice { title: "osu! HUD is in the tray".into(), text: "Click the icon to open it. A right click closes it.".into(), ..Default::default() }, None);
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         crate::setup::resting(true);
@@ -1411,28 +1439,40 @@ impl App {
         });
     }
     /// A card on the screen. A click on it opens the launcher.
-    fn notice(&self, ctx: &egui::Context, n: Notice) {
+    fn notice(&mut self, ctx: &egui::Context, n: Notice, chat: Option<(Room, String)>) {
+        self.pinged = chat;
         let (tx, ctx) = (self.calls.0.clone(), ctx.clone());
         notice::show(n, move || {
             let _ = tx.send(win::Call::Note);
             ctx.request_repaint();
         });
     }
-    /// In the tray: private messages become notifications, one after another and not over a map that is being played.
+    /// osu! is on the screen: it shows chat messages itself, and nothing may cover a map.
+    fn in_game() -> bool {
+        win::find_osu().is_some_and(|p| p == win::foreground())
+    }
+    /// Private messages become notifications, whether the window is open or not, one after another.
     fn ping(&mut self, ctx: &egui::Context) {
-        self.social.poll(ctx, &self.set.auth, false);
+        let front = !self.hidden && ctx.input(|i| i.viewport().focused != Some(false) && i.viewport().minimized != Some(true));
+        let here = front && self.page == Page::Friends && self.view.is_none() && self.info.is_none() && self.asking.is_none();
+        let note = self.social.poll(ctx, &self.set.auth, here);
+        self.note = note.or(self.note.take());
         if !self.set.cfg.pings {
-            self.social.pings.clear();
+            let last = self.social.pings.drain(..).last();
+            self.note = last.filter(|_| front).map(|p| format!("{}: {}", p.name, p.text.chars().take(80).collect::<String>())).or(self.note.take());
         }
         if self.social.pings.is_empty() {
             return;
+        }
+        if Self::in_game() {
+            return self.social.pings.clear();
         }
         if win::quiet() || notice::busy() {
             return ctx.request_repaint_after(Duration::from_secs(2));
         }
         if let Some(p) = Ping::next(&mut self.social.pings) {
-            self.pinged = Some((p.room, p.name.clone()));
-            self.notice(ctx, Notice { title: p.name, text: p.text, from: "osu! chat", pic: p.pic });
+            let chat = Some((p.room, p.name.clone()));
+            self.notice(ctx, Notice { title: p.name, text: p.text, from: "osu! chat", pic: p.pic }, chat);
             ctx.request_repaint_after(Duration::from_secs(6));
         }
     }
@@ -1461,8 +1501,12 @@ impl App {
                 }
             }
             // A video would be lost: show what is going on.
-            win::Call::Exit if export::busy() => (self.asking, _) = (Some(false), self.reveal(ctx)),
-            win::Call::Exit => win::exit(),
+            win::Call::Exit | win::Call::All if export::busy() => (self.asking, _) = (Some(false), self.reveal(ctx)),
+            win::Call::Exit => win::leave(),
+            win::Call::All => {
+                win::stop_all();
+                win::leave()
+            }
             win::Call::Args(a) => match a.first().map(String::as_str) {
                 Some("--quit") if self.hidden && !export::busy() => win::exit(),
                 Some("--quit") => {}
@@ -1476,11 +1520,12 @@ impl App {
     }
     /// The close button and Alt + F4.
     fn closing(&mut self, ctx: &egui::Context) {
-        if self.leaving || !ctx.input(|i| i.viewport().close_requested()) {
+        if !ctx.input(|i| i.viewport().close_requested()) {
             return;
         }
         match self.set.cfg.close {
-            config::Close::Exit if !export::busy() => return,
+            // Everything is saved already. The usual way out cleans up after drivers, and that can hang without a window.
+            config::Close::Exit if !export::busy() => win::leave(),
             config::Close::Tray => self.hide(ctx),
             _ => {
                 self.asking = Some(self.asking.unwrap_or(false));
@@ -1493,15 +1538,21 @@ impl App {
     }
     fn ask_close(&mut self, ctx: &egui::Context) {
         let Some(mut always) = self.asking else { return };
-        let mut pick = None;
+        let (mut pick, mut all) = (None, false);
+        let (hud, wait) = (win::overlay_running(), win::watching());
         let out = window("closing").show(ctx, |ui| {
-            ui.set_width(380.);
+            ui.set_width(400.);
             ui.label(RichText::new("Close osu! HUD?").font(bold(19.)));
             ui.add_space(4.);
             if export::busy() {
                 ui.label(RichText::new("A video is being saved. If you close the program now, it will be lost.").color(c::amber()));
             }
             ui.label(RichText::new("In the tray the launcher stays ready: Trainer and Autoplay from the overlay open in it at once.").color(c::dim()));
+            if hud || wait {
+                let t = if hud { "The overlay in osu! is running. Close keeps it until osu! is closed." } else { "“Start with osu!” is on, so a small osu-hud process waits for osu!. Close keeps it." };
+                ui.add_space(4.);
+                ui.label(RichText::new(t).color(c::dim()));
+            }
             ui.add_space(10.);
             ui.horizontal(|ui| {
                 ui.spacing_mut().interact_size.y = 34.;
@@ -1510,6 +1561,9 @@ impl App {
                 }
                 if ui.button("Close").clicked() {
                     pick = Some(config::Close::Exit);
+                }
+                if (hud || wait) && ui.button("Close everything").clicked() {
+                    (pick, all) = (Some(config::Close::Exit), true);
                 }
                 if ui.button("Cancel").clicked() {
                     pick = Some(config::Close::Ask);
@@ -1532,8 +1586,10 @@ impl App {
             config::Close::Ask => {}
             config::Close::Tray => self.hide(ctx),
             config::Close::Exit => {
-                self.leaving = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                if all {
+                    win::stop_all();
+                }
+                win::leave()
             }
         }
     }
@@ -1604,7 +1660,9 @@ impl App {
         }
     }
     fn show_file(&mut self, ctx: &egui::Context, f: &std::path::Path) {
-        let set = self.set.lib.iter().flat_map(|l| &l.sets).find(|s| s.file.parent() == f.parent()).map(|s| s.set.clone());
+        let set = self.set.lib.iter().flat_map(|l| l.sets.iter()).find(|s| s.file.parent() == f.parent()).map(|s| s.set.clone());
+        // osu! has not told about this map yet: read its folder.
+        let set = set.or_else(|| crate::setup::from_folder(f.parent()?).map(|s| s.set));
         if let Some(s) = set {
             let id = s.diffs.iter().find(|d| d.file.as_deref() == Some(f)).or(s.diffs.last()).map_or(0, |d| d.id);
             self.show_info(ctx, s, id);
@@ -1698,15 +1756,12 @@ impl App {
         if !mine && self.set.auth.refresh.is_empty() && !Find::parse(&self.text, self.pick.0, self.pick.1).is_empty() {
             say(ui, "Without sign-in only recent and installed maps are searched.", c::dim());
         }
-        // Drawing needs the whole launcher, so the maps are taken out of it for a moment.
-        let src = Src { own: self.set.lib.as_mut().map(|l| std::mem::take(&mut l.sets)).unwrap_or_default(), pool: std::mem::take(&mut self.pool), found: self.found.take(), old: std::mem::take(&mut self.old.web) };
+        // Drawing needs the whole launcher, so the lists are taken out of it for a moment.
+        let src = Src { own: self.set.lib.as_ref().map(|l| l.sets.clone()).unwrap_or_default(), pool: std::mem::take(&mut self.pool), found: self.found.take(), old: std::mem::take(&mut self.old.web) };
         self.sort_maps(&src, &cats);
         let lists = self.lists.clone();
         let hit = self.catalog(ui, &src, mine, &lists);
         (self.pool, self.found, self.old.web) = (src.pool, src.found, src.old);
-        if let Some(l) = &mut self.set.lib {
-            l.sets = src.own;
-        }
         if let Some((s, m)) = hit {
             // An old map from the website comes with one difficulty only: ask for the whole set.
             let part = self.old.web.iter().find(|o| o.0.id == s.id).and_then(|o| o.0.diffs.first()).map(|d| d.md5.clone());
@@ -1970,7 +2025,8 @@ impl App {
             Get::Auto => self.set.lib.as_ref().is_some_and(|l| l.supporter),
             g => g == Get::Direct,
         };
-        let ask = i.show(ui, &mut self.images, st, self.waiting.contains(&i.set.id), direct, self.preview.as_ref().is_some_and(|p| p.0 == i.set.id), self.making.is_some(), &mut self.prefs.offset, &reps);
+        let full = self.set.lib.as_ref().is_some_and(|l| l.full.contains(&i.set.id));
+        let ask = i.show(ui, &mut self.images, st, full, self.waiting.contains(&i.set.id), direct, self.preview.as_ref().is_some_and(|p| p.0 == i.set.id), self.making.is_some(), &mut self.prefs.offset, &reps);
         let (set, map) = (i.set.id, i.diff().map_or(0, |d| d.id));
         let ctx = ui.ctx().clone();
         let watch = if let Some(InfoAsk::Replay(n)) = ask { Some((reps[n].head.path.clone(), reps[n].file.clone())) } else { None };
@@ -2001,7 +2057,7 @@ impl App {
             }
             Some(InfoAsk::TrainAuto(w)) => {
                 if let Some(f) = file {
-                    self.make(&ctx, move |_| crate::trainer::preview(&f, &w, ms).map(|f| Made::Watch(f, w.mods())));
+                    self.make(&ctx, move |osu| crate::trainer::preview(&osu, &f, &w, ms).map(|f| Made::Watch(f, w.mods())));
                 }
             }
             Some(InfoAsk::Practice) => {
@@ -2114,19 +2170,31 @@ fn window(id: &str) -> egui::Modal {
 }
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
+        // For a check: what if this thread hangs while nobody sees the window?
+        #[cfg(feature = "demo")]
+        while self.hidden && std::env::var_os("HUD_HANG").is_some() {
+            std::thread::park();
+        }
         while let Ok(c) = self.calls.1.try_recv() {
+            let note = matches!(c, win::Call::Note);
             self.answer(ctx, c);
+            if !note {
+                win::done();
+            }
         }
         if self.hidden {
             if export::busy() {
                 self.filming = true;
                 ctx.request_repaint_after(Duration::from_secs(2));
+            } else if self.filming && Self::in_game() {
+                // The good news can wait until the map is over.
+                ctx.request_repaint_after(Duration::from_secs(5));
             } else if std::mem::take(&mut self.filming)
                 && let Some((title, text)) = filmed() {
-                    self.notice(ctx, Notice { title, text, ..Default::default() });
+                    self.notice(ctx, Notice { title, text, ..Default::default() }, None);
                 }
-            self.ping(ctx);
         }
+        self.ping(ctx);
         self.closing(ctx);
     }
     fn ui(&mut self, ui: &mut Ui, _f: &mut eframe::Frame) {

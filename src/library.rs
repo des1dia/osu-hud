@@ -1,10 +1,13 @@
-//! Installed maps. osu! writes osu!.db only on exit, so new maps are looked up in the Songs folder.
-use crate::osudb::{self, Db, LocalScore, Map};
+//! Installed maps. osu! writes osu!.db only on exit, so new maps are read from the Songs folder.
+use crate::{
+    osudb::{self, Db, LocalScore, Map},
+    song, zip,
+};
 use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -16,6 +19,28 @@ pub enum Status {
     Downloaded,
     #[default]
     Missing,
+}
+
+/// A folder that osu!.db does not know yet, or that has changed since.
+#[derive(Clone, Default)]
+struct Fresh {
+    time: Option<SystemTime>,
+    maps: Vec<Map>,
+    /// osu! has finished with the folder.
+    done: bool,
+    /// There are maps to play.
+    ready: bool,
+}
+/// How long a folder may stay unfinished. After that it is taken as it is.
+const UNPACK: u64 = 180;
+/// Reading many new folders takes a while, so it is done in parts.
+const PART: Duration = Duration::from_millis(400);
+#[derive(Clone, PartialEq)]
+struct Osz {
+    status: Status,
+    path: PathBuf,
+    /// There are a map and a song inside.
+    full: bool,
 }
 
 #[derive(Default)]
@@ -31,7 +56,16 @@ pub struct Library {
     db_folders: HashMap<i32, Box<str>>,
     folders: HashMap<i32, Box<str>>,
     names: HashSet<Box<str>>,
-    archives: HashMap<i32, (Status, PathBuf)>,
+    archives: HashMap<i32, Osz>,
+    /// Archives that were looked into: size, time, and what is inside. None: not an archive, or it is still being downloaded.
+    opened: HashMap<PathBuf, (u64, Option<SystemTime>, Option<bool>)>,
+    fresh: HashMap<Box<str>, Fresh>,
+    /// How many maps are in the database itself. New ones come after them.
+    base: usize,
+    /// osu! is still unpacking something: when to look again.
+    again: Option<Instant>,
+    /// Grows when a scan has found something new.
+    pub version: u32,
     pub error: Option<String>,
 }
 
@@ -89,7 +123,11 @@ impl Library {
         l
     }
     pub fn changed(&self) -> bool {
-        !self.dir.as_os_str().is_empty() && (self.times() != self.dir_times || mtime(&self.dir.join("osu!.db")) != self.db_time)
+        !self.dir.as_os_str().is_empty() && (self.again.is_some_and(|t| t <= Instant::now()) || self.times() != self.dir_times || mtime(&self.dir.join("osu!.db")) != self.db_time)
+    }
+    /// osu! is unpacking a map right now.
+    pub fn waits(&self) -> bool {
+        self.again.is_some()
     }
     fn times(&self) -> [Option<SystemTime>; 2] {
         [mtime(&self.songs), self.downloads.as_deref().and_then(mtime)]
@@ -97,7 +135,8 @@ impl Library {
     pub fn rescan(&mut self) -> usize {
         self.error = None;
         self.dir_times = self.times();
-        let (mut folders, mut names, mut archives) = (HashMap::new(), HashSet::new(), HashMap::new());
+        let (mut folders, mut names, mut osz) = (HashMap::new(), HashSet::new(), vec![]);
+        let mut times: HashMap<Box<str>, Option<SystemTime>> = HashMap::new();
         match fs::read_dir(&self.songs) {
             Ok(rd) => {
                 for e in rd.flatten() {
@@ -105,12 +144,14 @@ impl Library {
                     let id = set_id(&n);
                     if is_ext(&n, ".osz") {
                         if let Some(id) = id {
-                            archives.insert(id, (Status::InSongs, e.path()));
+                            osz.push((id, Status::InSongs, e));
                         }
                     } else if e.file_type().is_ok_and(|t| !t.is_file()) {
                         names.insert(n.to_lowercase().into_boxed_str());
                         if let Some(id) = id {
-                            folders.entry(id).or_insert(n.into_boxed_str());
+                            let n = n.into_boxed_str();
+                            times.insert(n.clone(), e.metadata().and_then(|m| m.modified()).ok());
+                            folders.entry(id).or_insert(n);
                         }
                     }
                 }
@@ -120,10 +161,29 @@ impl Library {
         for e in self.downloads.iter().filter_map(|d| fs::read_dir(d).ok()).flatten().flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
             if let (true, Some(id)) = (is_ext(&n, ".osz"), set_id(&n)) {
-                archives.entry(id).or_insert((Status::Downloaded, e.path()));
+                osz.push((id, Status::Downloaded, e));
             }
         }
+        let mut archives: HashMap<i32, Osz> = HashMap::new();
+        let mut opened = HashMap::new();
+        for (id, status, e) in osz {
+            let (path, m) = (e.path(), e.metadata().ok());
+            let key = (m.as_ref().map_or(0, |m| m.len()), m.and_then(|m| m.modified().ok()));
+            let full = match self.opened.remove(&path) {
+                Some((a, b, full)) if (a, b) == key => full,
+                _ => zip::names(&path).ok().map(|l| l.iter().any(|n| is_ext(n, ".osu")) && l.iter().any(|n| [".mp3", ".ogg", ".wav"].iter().any(|x| is_ext(n, x)))),
+            };
+            opened.insert(path.clone(), (key.0, key.1, full));
+            if let Some(full) = full {
+                // The one in Songs comes first.
+                archives.entry(id).or_insert(Osz { status, path, full });
+            }
+        }
+        self.opened = opened;
         let added = folders.keys().filter(|k| !self.folders.contains_key(k)).count();
+        if folders != self.folders || names != self.names || archives != self.archives {
+            self.version += 1;
+        }
         (self.folders, self.names, self.archives) = (folders, names, archives);
 
         let file = self.dir.join("osu!.db");
@@ -131,34 +191,100 @@ impl Library {
         if t != self.db_time || t.is_none() {
             match fs::read(&file).map_err(Into::into).and_then(|b| osudb::parse_osu(&b)) {
                 Ok(db) => {
-                    self.by_id = db.maps.iter().enumerate().filter(|(_, m)| m.id > 0).map(|(i, m)| (m.id, i as u32)).collect();
-                    self.by_md5 = db.maps.iter().enumerate().map(|(i, m)| (m.md5.clone(), i as u32)).collect();
                     self.db_folders = db.folders.iter().cloned().collect();
                     self.db = db;
                     self.db.folders = vec![];
+                    self.base = self.db.maps.len();
+                    self.fresh.clear();
+                    self.index();
+                    self.version += 1;
                 }
                 Err(e) => self.error = Some(format!("Cannot read osu!.db: {e}")),
             }
             self.db_time = t;
         }
+        self.look(&times);
         added
+    }
+    fn index(&mut self) {
+        self.by_id = self.db.maps.iter().enumerate().filter(|(_, m)| m.id > 0).map(|(i, m)| (m.id, i as u32)).collect();
+        self.by_md5 = self.db.maps.iter().enumerate().map(|(i, m)| (m.md5.clone(), i as u32)).collect();
+    }
+    /// Reads folders that osu!.db does not know yet, and those that have changed since it was written.
+    fn look(&mut self, times: &HashMap<Box<str>, Option<SystemTime>>) {
+        let start = Instant::now();
+        let known = |id: i32, n: &str| self.db_folders.get(&id).is_some_and(|f| f.to_lowercase() == n.to_lowercase());
+        let mut new: Vec<(&Box<str>, i32, Option<SystemTime>, bool)> = self.folders.iter().filter_map(|(id, n)| {
+            let (t, known) = (times.get(n).copied().flatten(), known(*id, n));
+            (!known || t > self.db_time).then_some((n, *id, t, known))
+        }).collect();
+        new.sort_by_key(|n| std::cmp::Reverse(n.2));
+        let mut old = std::mem::take(&mut self.fresh);
+        let (mut fresh, mut again, mut same) = (HashMap::new(), false, true);
+        for (n, id, time, known) in new {
+            let was = old.remove(n);
+            if let Some(f) = was.as_ref().filter(|f| f.done && f.time == time && time.is_some()) {
+                fresh.insert(n.clone(), f.clone());
+                continue;
+            }
+            let dir = self.songs.join(&**n);
+            let late = !song::young(&dir, UNPACK);
+            let f = if start.elapsed() > PART {
+                // The rest waits for the next round.
+                again = true;
+                was.clone().unwrap_or(Fresh { time: None, maps: vec![], done: false, ready: known || late })
+            } else {
+                let low = n.to_lowercase();
+                let have: HashSet<String> = self.db.maps[..self.base].iter().filter(|m| known && m.set == id && m.folder.to_lowercase() == low).map(|m| m.file.to_lowercase()).collect();
+                let (maps, files, ready) = osudb::folder(&dir, n, id, &|file| have.contains(&file.to_lowercase()));
+                // A map without a song, or a folder that osu! has left: nothing more will come.
+                let done = ready || known || late;
+                again |= !done;
+                Fresh { time, maps: if done { maps } else { vec![] }, done, ready: done && files > 0 }
+            };
+            same &= was.is_some_and(|w| w.ready == f.ready && w.maps.len() == f.maps.len());
+            fresh.insert(n.clone(), f);
+        }
+        self.again = again.then(|| Instant::now() + Duration::from_secs(1));
+        self.fresh = fresh;
+        if !same || !old.is_empty() || self.db.maps.len() != self.base + self.fresh.values().map(|f| f.maps.len()).sum::<usize>() {
+            self.version += 1;
+            self.db.maps.truncate(self.base);
+            self.db.maps.extend(self.fresh.values().flat_map(|f| f.maps.iter().cloned()));
+            self.index();
+        }
     }
     fn folder(&self, set: i32) -> Option<&str> {
         self.folders.get(&set).or_else(|| self.db_folders.get(&set).filter(|f| self.names.contains(f.to_lowercase().as_str()))).map(|s| &**s)
     }
     pub fn status(&self, set: i32) -> Status {
-        if self.folder(set).is_some() { Status::Installed } else { self.archives.get(&set).map_or(Status::Missing, |a| a.0) }
+        if self.ready(set) { Status::Installed } else { self.archives.get(&set).map_or(Status::Missing, |a| a.status) }
+    }
+    /// The folder is here, and osu! is done with it.
+    fn ready(&self, set: i32) -> bool {
+        self.folder(set).is_some_and(|f| self.fresh.get(f).is_none_or(|f| f.ready))
     }
     pub fn known(&self) -> HashMap<i32, (Status, Option<PathBuf>)> {
-        let mut m: HashMap<_, _> = self.archives.iter().map(|(k, (s, p))| (*k, (*s, Some(p.clone())))).collect();
-        m.extend(self.folders.keys().chain(self.db_folders.keys()).filter(|k| self.folder(**k).is_some()).map(|k| (*k, (Status::Installed, None))));
+        let mut m: HashMap<_, _> = self.archives.iter().map(|(k, a)| (*k, (a.status, Some(a.path.clone())))).collect();
+        m.extend(self.folders.keys().chain(self.db_folders.keys()).filter(|k| self.ready(**k)).map(|k| (*k, (Status::Installed, None))));
         m
     }
     pub fn archive(&self, set: i32) -> Option<&Path> {
-        self.archives.get(&set).map(|a| a.1.as_path())
+        self.archives.get(&set).map(|a| a.path.as_path())
+    }
+    /// Sets that are not installed, but whose archive has everything for autoplay.
+    pub fn full(&self) -> HashSet<i32> {
+        self.archives.iter().filter(|a| a.1.full).map(|a| *a.0).collect()
+    }
+    /// Where autoplay can take this map from: its file, or the archive it is in. `auto_file` does the rest without the lock.
+    pub fn source(&self, set: i32, id: i32, md5: &str) -> Option<PathBuf> {
+        if self.ready(set) {
+            return self.osu_file(id, md5);
+        }
+        self.archives.get(&set).filter(|a| a.full && id > 0).map(|a| a.path.clone())
     }
     pub fn check(&mut self, set: i32) -> Status {
-        let ok = self.folder(set).is_some_and(|f| fs::read_dir(self.songs.join(f)).into_iter().flatten().flatten().any(|e| is_ext(&e.file_name().to_string_lossy(), ".osu")));
+        let ok = self.ready(set) && self.folder(set).is_some_and(|f| fs::read_dir(self.songs.join(f)).into_iter().flatten().flatten().any(|e| is_ext(&e.file_name().to_string_lossy(), ".osu")));
         if ok {
             return Status::Installed;
         }
@@ -176,6 +302,33 @@ impl Library {
         let all = fs::read(self.dir.join("scores.db")).ok().and_then(|b| osudb::parse_scores(&b).ok()).unwrap_or_default();
         all.into_iter().filter(|s| player.is_none_or(|p| s.player.to_lowercase() == p.to_lowercase())).collect()
     }
+}
+
+/// Our own copy of a map file, for maps that are not installed.
+pub fn cached(id: i32) -> PathBuf {
+    crate::config::data_dir().join("maps").join(format!("{id}.osu"))
+}
+/// The map file for autoplay, if the map and its song are really here. A map from an archive gets a copy in our own folder.
+pub fn auto_file(from: PathBuf, id: i32) -> Option<PathBuf> {
+    if !zip::is_osz(&from) {
+        return Some(from).filter(|f| playable(f));
+    }
+    let f = cached(id);
+    if !f.exists() {
+        let l = zip::read(&fs::read(&from).ok()?, |n| is_ext(n, ".osu")).ok()?;
+        fs::create_dir_all(f.parent()?).ok()?;
+        // All difficulties at once: the player can switch between them.
+        for (_, b) in l {
+            if let Some(id) = song::field(&String::from_utf8_lossy(&b), "BeatmapID").and_then(|i| i.parse().ok()).filter(|i| *i > 0) {
+                let _ = fs::write(cached(id), &b);
+            }
+        }
+    }
+    f.exists().then_some(f)
+}
+/// Is everything for autoplay really here? For a copy of ours the song is in the archive.
+pub fn playable(f: &Path) -> bool {
+    if f.starts_with(crate::config::data_dir().join("maps")) { f.exists() } else { song::here(f).is_some() }
 }
 
 #[cfg(test)]

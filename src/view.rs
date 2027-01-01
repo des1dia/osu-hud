@@ -77,12 +77,10 @@ pub fn load(play: Play, map: PathBuf, osu: PathBuf, prefs: Prefs) -> Result<Load
         }
     };
     let dir = map.parent().map(|p| p.to_owned()).unwrap_or_default();
-    let safe = |n: &str| crate::library::inside(&dir, n);
-    let track = match safe(&m.audio) {
-        Some(f) => Track::open(&f),
-        None => Track::spawn(|| None),
-    };
-    let bg = safe(&m.background).and_then(|f| std::fs::read(f).ok()).and_then(|b| images::decode(&b, 1600));
+    // The song may come later: osu! can still be unpacking a new map. It joins at the right moment.
+    let (file, home) = (map.clone(), osu.clone());
+    let track = Track::spawn(move || crate::song::song(&file, &home, std::time::Duration::from_secs(90)).ok().map(|s| s.1));
+    let bg = crate::song::background(&map, &String::from_utf8_lossy(&raw), &osu, &m.background).and_then(|b| images::decode(&b, 1600));
     let last = m.objs.iter().map(|o| o.end()).fold(0., f64::max);
     let end = if cut || frames.last().is_some_and(|f| (f.t as f64) < last - 1000.) { frames.last().unwrap().t as f64 + 300. } else { last + 1500. };
     let start = (m.objs[0].t - m.preempt - 600.).min(0.);

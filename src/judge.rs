@@ -93,7 +93,6 @@ pub struct Map {
     pub od: f64,
     pub mods: u32,
     pub colors: Vec<[u8; 3]>,
-    pub audio: String,
     pub background: String,
 }
 
@@ -207,7 +206,7 @@ impl Map {
                 s.path.iter_mut().for_each(|p| *p += d);
             }
         }
-        Ok(Self { objs, radius, preempt, fade: 400. * (preempt / 450.).min(1.), win: [range(od, 80., 50., 20.) as i64, range(od, 140., 100., 60.) as i64, range(od, 200., 150., 100.) as i64], od, mods, colors: m.custom_combo_colors.iter().map(|c| [c.0[0], c.0[1], c.0[2]]).collect(), audio: m.audio_file.clone(), background: m.background_file.clone() })
+        Ok(Self { objs, radius, preempt, fade: 400. * (preempt / 450.).min(1.), win: [range(od, 80., 50., 20.) as i64, range(od, 140., 100., 60.) as i64, range(od, 200., 150., 100.) as i64], od, mods, colors: m.custom_combo_colors.iter().map(|c| [c.0[0], c.0[1], c.0[2]]).collect(), background: m.background_file.clone() })
     }
     pub fn rate(&self) -> f64 {
         if self.mods & DT != 0 { 1.5 } else if self.mods & HT != 0 { 0.75 } else { 1. }

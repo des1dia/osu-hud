@@ -40,6 +40,34 @@ pub fn write(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     out.extend([0; 2]);
     out
 }
+pub fn is_osz(p: &std::path::Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("osz"))
+}
+/// Names of the files inside, without reading the whole archive.
+pub fn names(p: &std::path::Path) -> Result<Vec<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(p)?;
+    let len = f.metadata()?.len();
+    let mut part = |from: u64, n: u64| -> Result<Vec<u8>> {
+        let mut b = vec![];
+        f.seek(SeekFrom::Start(from))?;
+        f.by_ref().take(n).read_to_end(&mut b)?;
+        Ok(b)
+    };
+    let tail = part(len.saturating_sub(66_000), 66_000)?;
+    let end = tail.windows(4).rposition(|w| w == b"PK\x05\x06").context("not a zip archive")?;
+    let u = |b: &[u8], o: usize, n: usize| b.get(o..o + n).map(|x| x.iter().rev().fold(0usize, |a, b| a << 8 | *b as usize)).context("damaged archive");
+    let (size, at) = (u(&tail, end + 12, 4)?, u(&tail, end + 16, 4)?);
+    ensure!(size < 16 << 20 && (at + size) as u64 <= len, "damaged archive");
+    let d = part(at as u64, size as u64)?;
+    let (mut out, mut o) = (vec![], 0);
+    while d.get(o..o + 4) == Some(b"PK\x01\x02") {
+        let (n, x, c) = (u(&d, o + 28, 2)?, u(&d, o + 30, 2)?, u(&d, o + 32, 2)?);
+        out.push(String::from_utf8_lossy(d.get(o + 46..o + 46 + n).context("damaged archive")?).replace('\\', "/"));
+        o += 46 + n + x + c;
+    }
+    Ok(out)
+}
 pub fn read(b: &[u8], want: impl Fn(&str) -> bool) -> Result<Vec<(String, Vec<u8>)>> {
     let u16_ = |o: usize| b.get(o..o + 2).map(|x| u16::from_le_bytes([x[0], x[1]]) as usize).context("damaged archive");
     let u32_ = |o: usize| b.get(o..o + 4).map(|x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]) as usize).context("damaged archive");
@@ -85,6 +113,9 @@ fn there_and_back() {
     let d = std::env::temp_dir().join(format!("hud-zip-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     std::fs::write(d.join("x.zip"), &z).unwrap();
+    assert_eq!(names(&d.join("x.zip")).unwrap(), ["a.txt", "папка/б.bin"]);
+    std::fs::write(d.join("half.zip"), &z[..z.len() / 2]).unwrap();
+    assert!(names(&d.join("half.zip")).is_err());
     if let Ok(o) = std::process::Command::new("unzip").arg("-t").arg(d.join("x.zip")).output() {
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stdout));
         std::fs::write(d.join("t.txt"), "abc ".repeat(5000)).unwrap();
