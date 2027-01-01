@@ -170,13 +170,12 @@ impl Counter {
 pub struct Layout {
     pub opacity: f32,
     pub scale: f32,
-    pub pop: bool,
     pub counter: Counter,
     pub wins: BTreeMap<String, WinLayout>,
 }
 impl Default for Layout {
     fn default() -> Self {
-        Self { opacity: 1., scale: 1., pop: true, counter: Counter::default(), wins: BTreeMap::new() }
+        Self { opacity: 1., scale: 1., counter: Counter::default(), wins: BTreeMap::new() }
     }
 }
 

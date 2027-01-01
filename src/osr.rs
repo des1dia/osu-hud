@@ -1,6 +1,6 @@
 //! Replay files, .osr.
 use crate::osudb::Reader;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use std::path::PathBuf;
 
 pub const M1: u8 = 1;
@@ -85,10 +85,73 @@ pub fn peek(path: PathBuf) -> Result<Head> {
     let h = head(&b).or_else(|e| if n == 16 << 10 { head(&std::fs::read(&path)?) } else { Err(e) })?;
     Ok(Head { path, ..h })
 }
+/// Cursor data after unpacking. An hour of play is about 8 MB. A few kilobytes of an evil file could unpack into gigabytes.
+const RAW: usize = 32 << 20;
+/// No pause in a replay is longer, in milliseconds.
+const DAY: f64 = 86_400_000.;
+/// No tablet sends the cursor further.
+const FAR: f32 = 1e6;
+fn unpack(mut d: &[u8]) -> Result<Vec<u8>> {
+    struct Cap(Vec<u8>);
+    impl std::io::Write for Cap {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            if self.0.len() + b.len() > RAW {
+                return Err(std::io::Error::other("too long"));
+            }
+            self.0.extend(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let size = d.get(5..13).map(|b| u64::from_le_bytes(b.try_into().unwrap())).context("cursor data is damaged")?;
+    ensure!(size == u64::MAX || size <= RAW as u64, "cursor data is too long");
+    let mut out = Cap(vec![]);
+    let how = lzma_rs::decompress::Options { memlimit: Some(RAW * 2), ..Default::default() };
+    lzma_rs::lzma_decompress_with_options(&mut d, &mut out, &how).map_err(|e| anyhow::anyhow!("cursor data is damaged: {e}"))?;
+    ensure!(d.len() <= 8, "there is something else in the cursor data");
+    Ok(out.0)
+}
+/// For replays that go to other players or come from them. Every byte must have its place in a replay: nothing can hide between the fields,
+/// inside the cursor data or after the end. Returns the file as it may be passed on.
+pub fn strict(b: &[u8]) -> Result<Vec<u8>> {
+    let h = head(b)?;
+    ensure!(h.mode == 0, "only osu!standard replays");
+    let mut r = Reader::new(b);
+    r.take(5)?;
+    let hex = |s: &str| s.len() == 32 && s.bytes().all(|c| c.is_ascii_hexdigit());
+    ensure!(hex(&r.str()?), "not a replay: no map");
+    let name = r.str()?;
+    ensure!(name.chars().count() <= 64 && !name.contains(|c: char| c.is_control() || c == '\u{fffd}'), "not a replay: bad player name");
+    let sum = r.str()?;
+    ensure!(sum.is_empty() || hex(&sum), "not a replay: bad checksum");
+    r.take(12 + 4 + 2 + 1 + 4)?;
+    let life = r.str()?;
+    ensure!(life.len() <= 1 << 20 && life.split(',').all(|p| p.is_empty() || p.split_once('|').is_some_and(|(t, v)| number(t, DAY) && number(v, 1e3))), "not a replay: bad health data");
+    let end = h.data.0 + h.data.1;
+    let raw = unpack(b.get(h.data.0..end).context("the file is not complete")?)?;
+    let text = std::str::from_utf8(&raw).ok().filter(|t| t.is_ascii()).context("not a replay: bad cursor data")?;
+    let text = text.strip_suffix(',').unwrap_or(text);
+    for p in text.split(',') {
+        let mut i = p.split('|');
+        let ok = [DAY, FAR as f64, FAR as f64, 1e10].into_iter().all(|most| i.next().is_some_and(|v| number(v, most)));
+        ensure!(ok && i.next().is_none(), "not a replay: bad cursor data");
+    }
+    frames(b, &h)?;
+    // After the cursor: the number of the score. lazer writes more, and nobody needs that here.
+    let tail = &b[end..];
+    let tail = if h.version >= 30_000_000 { &tail[..tail.len().min(8)] } else { tail };
+    let more = if h.mods & 1 << 23 != 0 { 8 } else { 0 };
+    ensure!([0, 4, 8, 8 + more].contains(&tail.len()), "there is something else after the replay");
+    Ok([&b[..end], tail].concat())
+}
+fn number(s: &str, most: f64) -> bool {
+    s.len() <= 32 && s.bytes().all(|c| c.is_ascii_digit() || b"+-.eE".contains(&c)) && s.parse::<f64>().is_ok_and(|v| v.abs() <= most)
+}
 pub fn frames(b: &[u8], h: &Head) -> Result<Vec<Frame>> {
     let d = b.get(h.data.0..h.data.0 + h.data.1).filter(|d| !d.is_empty()).context("the file has no cursor data")?;
-    let mut raw = vec![];
-    lzma_rs::lzma_decompress(&mut &*d, &mut raw).map_err(|e| anyhow::anyhow!("cursor data is damaged: {e}"))?;
+    let raw = unpack(d)?;
     let text = String::from_utf8_lossy(&raw);
     let (mut t, mut out) = (0i64, Vec::<Frame>::new());
     for p in text.split(',') {
@@ -97,6 +160,9 @@ pub fn frames(b: &[u8], h: &Head) -> Result<Vec<Frame>> {
         let (Ok(w), Ok(x), Ok(y), Ok(k)) = (w.parse::<f64>(), x.parse::<f32>(), y.parse::<f32>(), k.parse::<i64>()) else { continue };
         if w == -12345. {
             continue; // random seed, not a frame
+        }
+        if !(w.abs() <= DAY && x.abs() <= FAR && y.abs() <= FAR) {
+            continue;
         }
         t += w as i64;
         // The first frames are stubs with the cursor far away.
@@ -141,7 +207,7 @@ pub mod tests {
         b.extend(h.version.to_le_bytes());
         s(&mut b, &h.md5);
         s(&mut b, &h.player);
-        s(&mut b, "x");
+        s(&mut b, "");
         for v in [h.hits[0], h.hits[1], h.hits[2], 0, 0, h.hits[3]] {
             b.extend((v as u16).to_le_bytes());
         }
@@ -179,6 +245,87 @@ pub mod tests {
         for n in 0..60 {
             assert!(head(&b[..n]).is_err());
         }
+    }
+    fn good() -> (Head, Vec<Frame>, Vec<u8>) {
+        let h = Head { version: 20250101, md5: "0123456789abcdef0123456789ABCDEF".into(), player: "Игрок [1]".into(), hits: [9, 1, 0, 0], life: vec![(100., 1.), (200., 0.5)], date: 1_790_000_000, ..Default::default() };
+        let f: Vec<Frame> = (0..50).map(|i| Frame { t: i * 16, x: i as f32 * 1.5, y: 9., keys: (i % 2) as u8 }).collect();
+        let b = build(&h, &f);
+        (h, f, b)
+    }
+    #[test]
+    fn nothing_else_goes_through() {
+        let (h, f, b) = good();
+        assert_eq!(strict(&b).unwrap(), b);
+        let no = |b: &[u8], why: &str| assert!(strict(b).is_err(), "{why}");
+        // Another file, alone, before and after a replay.
+        for x in [&b"MZ\x90\0\x03\0\0\0\x04\0"[..], b"PK\x03\x04", b"\x7fELF", b"<html>", b"", b"RIFF"] {
+            no(x, "another file");
+            if !x.is_empty() {
+                no(&[x, &b[..]].concat(), "before");
+                no(&[&b[..], x].concat(), "after");
+            }
+        }
+        no(&b[..b.len() - 9], "cut");
+        // Text in the fields.
+        for h in [Head { md5: "../../evil.exe".into(), ..h.clone() }, Head { player: "a\nb".into(), ..h.clone() }, Head { player: "x".repeat(5000), ..h.clone() }, Head { mode: 3, ..h.clone() }] {
+            no(&build(&h, &f), "fields");
+        }
+        // Text in the cursor data, packed as it should be.
+        let pack = |t: &str| {
+            let mut z = vec![];
+            lzma_rs::lzma_compress_with_options(&mut t.as_bytes(), &mut z, &lzma_rs::compress::Options { unpacked_size: lzma_rs::compress::UnpackedSize::WriteToHeader(Some(t.len() as u64)) }).unwrap();
+            let at = head(&b).unwrap().data.0;
+            [&b[..at - 4], &(z.len() as i32).to_le_bytes(), &z, &[0; 8]].concat()
+        };
+        let text = "0|256|-500|0,16|1|2|0,16|3|4|1,-12345|0|0|7";
+        assert!(strict(&pack(text)).is_ok() && strict(&pack(&format!("{text},"))).is_ok());
+        for x in ["powershell -c evil", "16|1|2", "16|1|2|0|5", "16|nan|2|0", "16|inf|2|0", "1e300|1|2|0", "16|1e30|2|0", "", "16|1|2|0x5"] {
+            no(&pack(&format!("{text},{x},16|1|1|0")), x);
+        }
+        // More bytes in the packed part than it unpacks.
+        let d = head(&b).unwrap().data;
+        let more = [&b[..d.0 - 4], &(d.1 as i32 + 100).to_le_bytes(), &b[d.0..d.0 + d.1], &[7; 100], &[0; 8]].concat();
+        no(&more, "after the packed part");
+        // A promise of a terabyte.
+        let mut big = b.clone();
+        big[d.0 + 5..d.0 + 13].copy_from_slice(&(1u64 << 40).to_le_bytes());
+        no(&big, "too long");
+        // lazer writes a part that the HUD does not need: it is cut off.
+        let l = build(&Head { version: 30000016, ..h }, &f);
+        assert_eq!(strict(&[&l[..], b"anything"].concat()).unwrap(), l);
+    }
+    /// Damaged files never break the program, and what passes is still a replay.
+    #[test]
+    fn damaged() {
+        let (_, _, b) = good();
+        let mut r = fastrand::Rng::with_seed(5);
+        for _ in 0..4000 {
+            let mut x = b.clone();
+            for _ in 0..r.usize(1..6) {
+                let i = r.usize(..x.len());
+                x[i] = r.u8(..);
+            }
+            if r.bool() {
+                x.truncate(r.usize(..x.len()));
+            }
+            if let Ok(h) = head(&x) {
+                let _ = frames(&x, &h);
+            }
+            if let Ok(y) = strict(&x) {
+                assert!(y.len() <= x.len() && frames(&y, &head(&y).unwrap()).is_ok());
+            }
+        }
+    }
+    /// HUD_OSRS: a folder with real replays.
+    #[test]
+    fn real_files() {
+        fn walk(d: &std::path::Path, f: &mut dyn FnMut(PathBuf)) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                if e.path().is_dir() { walk(&e.path(), f) } else if e.path().extension().is_some_and(|x| x == "osr") { f(e.path()) }
+            }
+        }
+        let Some(d) = std::env::var_os("HUD_OSRS") else { return };
+        walk(d.as_ref(), &mut |p| println!("{}: {:?}", p.display(), strict(&std::fs::read(&p).unwrap()).map(|b| b.len()).map_err(|e| e.to_string())));
     }
     #[test]
     fn real_file() {

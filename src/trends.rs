@@ -16,7 +16,7 @@ use std::{
 };
 
 /// Changes together with the counting: old caches are then useless.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Cache {

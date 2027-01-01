@@ -95,6 +95,8 @@ pub enum Io {
     Click { set: i32, id: i32, name: String, how: Option<Get> },
     Dir(std::path::PathBuf),
     Pools(Option<String>),
+    /// A pool has another name now: the old and the new one.
+    Rename(String, String),
     Step(i32),
     Go(usize),
     Passed { md5: String, map: String, end: End },
@@ -423,10 +425,21 @@ fn disk_loop(hub: &Arc<Hub>, lib: &Mutex<Library>, rx: &mpsc::Receiver<Io>) {
                 }
                 if let Some(p) = pool {
                     let maps = p.maps.iter().filter(|m| m.md5.len() == 32).map(|m| m.md5.clone()).collect();
-                    crate::collections::queue(&dir, crate::collections::Collection { fresh: p.name == "HUD Today", name: p.name, maps });
+                    crate::collections::queue(&dir, crate::collections::Collection { fresh: p.name.starts_with(crate::pools::TODAY), name: p.name, maps });
                     hub.update(|s| s.pools.waiting = true);
                 }
                 refresh(hub, lib);
+            }
+            Ok(Io::Rename(old, new)) => {
+                hub.save_pools();
+                let mut dir = hub.osu.lock().clone();
+                if dir.as_os_str().is_empty() {
+                    dir = lib.lock().dir.clone();
+                }
+                let maps: Vec<String> = hub.state.lock().pools.list.iter().filter(|p| p.name == new).flat_map(|p| p.maps.iter().map(|m| m.md5.clone())).collect();
+                if crate::collections::rename(&dir, &old, &new, maps) {
+                    hub.update(|s| s.pools.waiting = true);
+                }
             }
             Ok(Io::Step(d)) => {
                 let got = hub.update(|s| {

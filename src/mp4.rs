@@ -3,7 +3,7 @@ use anyhow::{Context, Result, anyhow};
 use fdk_aac::enc as aac;
 use openh264::{
     OpenH264API, Timestamp,
-    encoder::{BitRate, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod, RateControlMode, UsageType, VuiConfig},
+    encoder::{Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod, Profile, RateControlMode, UsageType, VuiConfig},
     formats::YUVSlices,
 };
 use std::{
@@ -39,26 +39,29 @@ pub struct Writer {
     delay: u32,
     heard: u64,
 }
-pub fn bitrate(h: usize, fps: u32) -> u32 {
-    let base = match h {
-        ..=720 => 7_000_000,
-        ..=1080 => 14_000_000,
-        _ => 24_000_000,
-    };
-    if fps > 30 { base } else { base * 2 / 3 }
+/// The lowest H.264 level for this picture size and frame rate, by macroblocks per second. The encoder does not count above 60 fps.
+fn level(w: usize, h: usize, fps: u32) -> u8 {
+    let rate = w.div_ceil(16) * h.div_ceil(16) * fps as usize;
+    [(108_000, 31), (216_000, 32), (245_760, 40), (522_240, 42), (589_824, 50), (983_040, 51)].iter().find(|l| rate <= l.0).map_or(52, |l| l.1)
 }
 
 impl Writer {
-    pub fn new(path: &Path, w: usize, h: usize, fps: u32, sound: bool) -> Result<Self> {
+    /// `qp`: the loss, 18 is hard to see, 26 is a small file.
+    pub fn new(path: &Path, w: usize, h: usize, fps: u32, sound: bool, qp: i32) -> Result<Self> {
+        // No bitrate control: it saves bits on fast parts, and that is where small objects lag behind and leave dots.
+        // The detection of a still background does the same. Every frame gets the same quality instead.
         let cfg = EncoderConfig::new()
-            .bitrate(BitRate::from_bps(bitrate(h, fps)))
+            .rate_control_mode(RateControlMode::Off)
+            .background_detection(false)
+            .adaptive_quantization(false)
             .max_frame_rate(FrameRate::from_hz(fps as f32))
-            .rate_control_mode(RateControlMode::Quality)
             .usage_type(UsageType::CameraVideoRealTime)
             .skip_frames(false)
             .intra_frame_period(IntraFramePeriod::from_num_frames(fps * 2))
+            .profile(Profile::High)
             .vui(VuiConfig::bt709());
-        let enc = Encoder::with_api_config(OpenH264API::from_source(), cfg).map_err(|e| anyhow!("video encoder: {e}"))?;
+        let mut enc = Encoder::with_api_config(OpenH264API::from_source(), cfg).map_err(|e| anyhow!("video encoder: {e}"))?;
+        steady(&mut enc, w, h, qp)?;
         let mut a = None;
         let (mut asc, mut delay) = (vec![], 0);
         if sound {
@@ -92,7 +95,10 @@ impl Writer {
         let mut b = Vec::with_capacity(raw.len() + 16);
         for nal in nals(&raw) {
             match nal[0] & 31 {
-                7 => self.sps = nal.to_vec(),
+                7 => {
+                    self.sps = nal.to_vec();
+                    self.sps[3] = self.sps[3].max(level(w, h, self.fps));
+                }
                 8 => self.pps = nal.to_vec(),
                 _ => {
                     b.extend((nal.len() as u32).to_be_bytes());
@@ -193,6 +199,26 @@ impl Writer {
         bx(b"moov", &body)
     }
 }
+/// The same quality for every frame. The library can do that, but its Rust side has no setting for it, and the encoder takes it only after the first frame.
+fn steady(e: &mut Encoder, w: usize, h: usize, qp: i32) -> Result<()> {
+    use openh264_sys2::{ENCODER_OPTION_SVC_ENCODE_PARAM_EXT as PARAMS, SEncParamExt};
+    let black = vec![16u8; w * h * 3 / 2];
+    let (y, c) = black.split_at(w * h);
+    let (u, v) = c.split_at(w * h / 4);
+    e.encode(&YUVSlices::new((y, u, v), (w, h), (w, w / 2, w / 2))).map_err(|e| anyhow!("video encoder: {e}"))?;
+    let mut p = SEncParamExt::default();
+    // SAFETY: both calls take a pointer to this very struct and do not keep it.
+    unsafe {
+        let a = e.raw_api();
+        anyhow::ensure!(a.get_option(PARAMS, (&raw mut p).cast()) == 0, "video encoder: no settings");
+        p.sSpatialLayers[0].iDLayerQp = qp;
+        // CABAC: the same picture in a smaller file.
+        p.iEntropyCodingModeFlag = 1;
+        anyhow::ensure!(a.set_option(PARAMS, (&raw mut p).cast()) == 0, "video encoder: the quality was not taken");
+    }
+    e.force_intra_frame();
+    Ok(())
+}
 const MATRIX: [u8; 36] = {
     let mut m = [0; 36];
     (m[1], m[17], m[32]) = (1, 1, 0x40);
@@ -290,10 +316,14 @@ fn to_yuv(rgba: &[u8], w: usize, h: usize, out: &mut [u8]) {
 mod tests {
     use super::*;
     #[test]
+    fn levels() {
+        assert_eq!([(1280, 720, 30), (1280, 720, 60), (1920, 1080, 60), (1920, 1080, 120), (2560, 1440, 60), (2560, 1440, 120)].map(|(w, h, f)| level(w, h, f)), [31, 32, 42, 51, 51, 52]);
+    }
+    #[test]
     fn plays_elsewhere() {
         let p = std::env::temp_dir().join("hud-test.mp4");
         let (w, h) = (640, 360);
-        let mut o = Writer::new(&p, w, h, 30, true).unwrap();
+        let mut o = Writer::new(&p, w, h, 30, true, 20).unwrap();
         for n in 0..90 {
             let img: Vec<u8> = (0..w * h).flat_map(|i| if i / w >= h / 2 { [200, 30, (n * 2) as u8, 255] } else { [20, 40, 210, 255] }).collect();
             o.frame(&img).unwrap();
@@ -313,6 +343,22 @@ mod tests {
         let at = a.stdout.as_chunks::<4>().0.iter().position(|c| i16::from_le_bytes([c[0], c[1]]).abs() > 8000).unwrap() as i64;
         assert!((at - 48000).abs() < 100, "sound is off: {at}");
     }
+    /// Encodes /tmp/film.rgba from the test in export.rs.
+    #[test]
+    fn film() {
+        use std::io::Read;
+        let Some(out) = std::env::var_os("HUD_ENC") else { return };
+        let (w, h) = (1280, 720);
+        let mut f = std::fs::File::open("/tmp/film.rgba").unwrap();
+        let mut o = Writer::new(Path::new(&out), w, h, 60, false, std::env::var("QP").map_or(20, |q| q.parse().unwrap())).unwrap();
+        let mut b = vec![0; w * h * 4];
+        let t = std::time::Instant::now();
+        while f.read_exact(&mut b).is_ok() {
+            o.frame(&b).unwrap();
+        }
+        println!("{:.0} fps", o.video.size.len() as f32 / t.elapsed().as_secs_f32());
+        o.finish().unwrap();
+    }
     #[test]
     fn bench() {
         if std::env::var_os("HUD_BENCH").is_none() {
@@ -320,7 +366,7 @@ mod tests {
         }
         for (w, h) in [(1280, 720), (1920, 1080)] {
             let p = std::env::temp_dir().join("hud-bench.mp4");
-            let mut o = Writer::new(&p, w, h, 60, true).unwrap();
+            let mut o = Writer::new(&p, w, h, 60, true, 20).unwrap();
             let t = std::time::Instant::now();
             for n in 0..120usize {
                 let mut img = vec![20u8; w * h * 4];

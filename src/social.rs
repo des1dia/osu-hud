@@ -163,7 +163,7 @@ impl Net {
     }
     fn fetch(&mut self, id: i64) -> anyhow::Result<()> {
         let b = self.api.file(&format!("scores/{id}/download"))?;
-        crate::osr::head(&b)?;
+        let b = crate::osr::strict(&b)?;
         let dir = crate::setup::own_replays();
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join(format!("{id}.osr")), b)?;

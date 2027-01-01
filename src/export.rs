@@ -14,14 +14,34 @@ use std::{
 pub struct Opts {
     pub h: usize,
     pub fps: u32,
+    pub best: bool,
+    /// Fast moves are drawn several times in a frame and mixed. At 60 frames per second the cursor looks even then.
+    pub blur: bool,
     pub sound: bool,
     pub speed: f64,
     pub range: Option<(f64, f64)>,
 }
 impl Default for Opts {
     fn default() -> Self {
-        Self { h: 1080, fps: 60, sound: true, speed: 1., range: None }
+        Self { h: 1080, fps: 60, best: true, blur: true, sound: true, speed: 1., range: None }
     }
+}
+impl Opts {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn qp(&self) -> i32 {
+        if self.best { 18 } else { 24 }
+    }
+    /// Megabytes, roughly: a bright picture with many details takes more.
+    pub fn size(&self, secs: f32) -> f32 {
+        let base = self.h.pow(2) as f32 / 720f32.powi(2) * if self.best { 1.1 } else { 0.55 };
+        (base * (self.fps as f32 / 60.).powf(0.7) + 0.024) * secs
+    }
+}
+/// How long the shutter is open: a part of the time of one frame.
+const OPEN: f64 = 0.5;
+/// How often to draw a frame in which the cursor goes this far, in pixels.
+fn times(far: f32) -> usize {
+    (far * OPEN as f32 / 3.).ceil().clamp(1., 12.) as usize
 }
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Source {
@@ -83,19 +103,9 @@ fn run(s: Source, o: Opts, j: &Job) -> anyhow::Result<PathBuf> {
     let gl = Arc::new(gl::Window::new().context("cannot start OpenGL")?);
     let g = gl.gl.clone();
     let mut painter = egui_glow::Painter::new(g.clone(), "", None, false).map_err(|e| anyhow!("OpenGL: {e}"))?;
-    let fbo = unsafe {
-        let t = g.create_texture().map_err(|e| anyhow!(e))?;
-        g.bind_texture(glow::TEXTURE_2D, Some(t));
-        g.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
-        g.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-        let f = g.create_framebuffer().map_err(|e| anyhow!(e))?;
-        g.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
-        g.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
-        if g.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
-            anyhow::bail!("OpenGL cannot draw a {w}×{h} picture");
-        }
-        f
-    };
+    let (shot, fbo) = gl::target(&g, w, h, false)?;
+    // Without the mixer the video is still fine, only not as even.
+    let mix = if o.blur { gl::Mixer::new(&g, w, h).map_err(|e| crate::config::log(&format!("Video without motion blur: {e:#}"))).ok() } else { None };
 
     let ctx = egui::Context::default();
     theme::apply(&ctx);
@@ -123,7 +133,7 @@ fn run(s: Source, o: Opts, j: &Job) -> anyhow::Result<PathBuf> {
     let r = std::thread::scope(|sc| -> anyhow::Result<()> {
         let part = &part;
         let enc = sc.spawn(move || -> anyhow::Result<()> {
-            let mut f = mp4::Writer::new(part, w, h, o.fps, o.sound)?;
+            let mut f = mp4::Writer::new(part, w, h, o.fps, o.sound, o.qp())?;
             for (img, pcm) in rx {
                 f.frame(&img)?;
                 f.sound(&pcm)?;
@@ -137,17 +147,25 @@ fn run(s: Source, o: Opts, j: &Job) -> anyhow::Result<PathBuf> {
             if j.stop.load(Relaxed) {
                 break;
             }
-            let mut raw = egui::RawInput { time: Some(n as f64 / o.fps as f64), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 720.))), max_texture_side: Some(painter.max_texture_side()), ..Default::default() };
-            raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-            let f = ctx.run_ui(raw, |ui| v.shot(ui, a + step * n as f64, &p));
-            let prims = ctx.tessellate(f.shapes, f.pixels_per_point);
+            let at = a + step * n as f64;
+            let count = if mix.is_some() { times(v.far(at, at + step) * ppp) } else { 1 };
+            for i in 0..count {
+                let part = i as f64 / count as f64 * OPEN;
+                let mut raw = egui::RawInput { time: Some((n as f64 + part) / o.fps as f64), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 720.))), max_texture_side: Some(painter.max_texture_side()), ..Default::default() };
+                raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
+                let f = ctx.run_ui(raw, |ui| v.shot(ui, at + step * part, &p));
+                let prims = ctx.tessellate(f.shapes, f.pixels_per_point);
+                unsafe { g.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo)) };
+                painter.clear([w as u32, h as u32], [0., 0., 0., 1.]);
+                painter.paint_and_update_textures([w as u32, h as u32], f.pixels_per_point, &prims, &f.textures_delta);
+                if let Some(m) = mix.as_ref().filter(|_| count > 1) {
+                    m.add(shot, i == 0, 1. / count as f32);
+                }
+            }
             let mut img = free.try_recv().unwrap_or_default();
             img.resize(w * h * 4, 0);
             unsafe {
-                g.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-                painter.clear([w as u32, h as u32], [0., 0., 0., 1.]);
-                painter.paint_and_update_textures([w as u32, h as u32], f.pixels_per_point, &prims, &f.textures_delta);
-                g.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                g.bind_framebuffer(glow::FRAMEBUFFER, Some(mix.as_ref().filter(|_| count > 1).map_or(fbo, |m| m.sum)));
                 g.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
                 g.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut img)));
             }
@@ -172,8 +190,8 @@ fn run(s: Source, o: Opts, j: &Job) -> anyhow::Result<PathBuf> {
 
 #[cfg(windows)]
 mod gl {
-    use anyhow::{Context, Result};
-    use eframe::glow;
+    use anyhow::{Context, Result, anyhow};
+    use eframe::glow::{self, HasContext};
     use std::sync::Arc;
     use windows::{
         Win32::{
@@ -184,6 +202,80 @@ mod gl {
         },
         core::{PCSTR, w},
     };
+    /// A picture to draw into. `deep`: with numbers after the point, for adding many pictures up.
+    pub fn target(g: &glow::Context, w: usize, h: usize, deep: bool) -> Result<(glow::Texture, glow::Framebuffer)> {
+        unsafe {
+            let t = g.create_texture().map_err(|e| anyhow!(e))?;
+            g.bind_texture(glow::TEXTURE_2D, Some(t));
+            let (kind, each) = if deep { (glow::RGBA16F, glow::HALF_FLOAT) } else { (glow::RGBA8, glow::UNSIGNED_BYTE) };
+            g.tex_image_2d(glow::TEXTURE_2D, 0, kind as i32, w as i32, h as i32, 0, glow::RGBA, each, glow::PixelUnpackData::Slice(None));
+            for k in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
+                g.tex_parameter_i32(glow::TEXTURE_2D, k, glow::NEAREST as i32);
+            }
+            let f = g.create_framebuffer().map_err(|e| anyhow!(e))?;
+            g.bind_framebuffer(glow::FRAMEBUFFER, Some(f));
+            g.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t), 0);
+            if g.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+                anyhow::bail!("OpenGL cannot draw a {w}×{h} picture");
+            }
+            Ok((t, f))
+        }
+    }
+    /// Mixes several pictures into one.
+    pub struct Mixer {
+        g: Arc<glow::Context>,
+        pub sum: glow::Framebuffer,
+        prog: glow::Program,
+        vao: glow::VertexArray,
+        size: (i32, i32),
+    }
+    impl Mixer {
+        pub fn new(g: &Arc<glow::Context>, w: usize, h: usize) -> Result<Self> {
+            // One large triangle covers the picture.
+            const V: &str = "#version 130\nvoid main(){vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);gl_Position=vec4(p,0.,1.);}";
+            const F: &str = "#version 130\nuniform sampler2D s;uniform float k;out vec4 o;void main(){o=vec4(texelFetch(s,ivec2(gl_FragCoord.xy),0).rgb*k,k);}";
+            let (_, sum) = target(g, w, h, true)?;
+            unsafe {
+                let prog = g.create_program().map_err(|e| anyhow!(e))?;
+                for (kind, text) in [(glow::VERTEX_SHADER, V), (glow::FRAGMENT_SHADER, F)] {
+                    let s = g.create_shader(kind).map_err(|e| anyhow!(e))?;
+                    g.shader_source(s, text);
+                    g.compile_shader(s);
+                    anyhow::ensure!(g.get_shader_compile_status(s), "{}", g.get_shader_info_log(s));
+                    g.attach_shader(prog, s);
+                }
+                g.link_program(prog);
+                anyhow::ensure!(g.get_program_link_status(prog), "{}", g.get_program_info_log(prog));
+                Ok(Self { g: g.clone(), sum, prog, vao: g.create_vertex_array().map_err(|e| anyhow!(e))?, size: (w as i32, h as i32) })
+            }
+        }
+        pub fn add(&self, t: glow::Texture, first: bool, k: f32) {
+            let g = &self.g;
+            unsafe {
+                g.bind_framebuffer(glow::FRAMEBUFFER, Some(self.sum));
+                g.viewport(0, 0, self.size.0, self.size.1);
+                for x in [glow::SCISSOR_TEST, glow::DEPTH_TEST, glow::CULL_FACE] {
+                    g.disable(x);
+                }
+                g.color_mask(true, true, true, true);
+                if first {
+                    g.clear_color(0., 0., 0., 0.);
+                    g.clear(glow::COLOR_BUFFER_BIT);
+                }
+                g.enable(glow::BLEND);
+                g.blend_equation_separate(glow::FUNC_ADD, glow::FUNC_ADD);
+                g.blend_func_separate(glow::ONE, glow::ONE, glow::ONE, glow::ONE);
+                g.active_texture(glow::TEXTURE0);
+                g.bind_texture(glow::TEXTURE_2D, Some(t));
+                g.use_program(Some(self.prog));
+                g.uniform_1_i32(g.get_uniform_location(self.prog, "s").as_ref(), 0);
+                g.uniform_1_f32(g.get_uniform_location(self.prog, "k").as_ref(), k);
+                g.bind_vertex_array(Some(self.vao));
+                g.draw_arrays(glow::TRIANGLES, 0, 3);
+                g.bind_vertex_array(None);
+            }
+        }
+    }
     pub struct Window {
         pub gl: Arc<glow::Context>,
         w: HWND,
@@ -223,6 +315,50 @@ mod gl {
 
 #[cfg(test)]
 mod tests {
+    /// Draws a part of a map without a graphics card, for looking at what the encoder does to it. HUD_FILM: a map file.
+    #[test]
+    fn film() {
+        use crate::{audio::Audio, notice, theme, view};
+        use eframe::egui;
+        use std::io::Write;
+        let Some(map) = std::env::var_os("HUD_FILM") else { return };
+        let (w, h, fps, count) = (1280usize, 720usize, 60, 300);
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let p = crate::player::Prefs { dim: std::env::var("HUD_DIM").map_or(0.6, |d| d.parse().unwrap()), ..Default::default() };
+        let map = std::path::PathBuf::from(map);
+        let osu = map.ancestors().nth(3).unwrap().to_path_buf();
+        let l = view::load(view::Play::Auto(0), map, osu.clone(), p.clone()).unwrap();
+        let mut v = view::View::new(&ctx, l, Audio::offline(), osu, &p);
+        let a = v.bounds().0 + 6000.;
+        let step = v.film(1., a) * 1000. / fps as f64;
+        let mut soft = notice::Soft::default();
+        let mut f = std::io::BufWriter::new(std::fs::File::create("/tmp/film.rgba").unwrap());
+        for n in 0..count {
+            let mut raw = egui::RawInput { time: Some(n as f64 / fps as f64), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 720.))), ..Default::default() };
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.);
+            let o = ctx.run_ui(raw, |ui| v.shot(ui, a + step * n as f64, &p));
+            o.textures_delta.set.iter().for_each(|(i, d)| soft.load(*i, d));
+            let mut pic = notice::Picture { w, h, px: vec![egui::Color32::BLACK; w * h] };
+            for c in ctx.tessellate(o.shapes, o.pixels_per_point) {
+                if let egui::epaint::Primitive::Mesh(m) = c.primitive {
+                    soft.mesh(&mut pic, &m, c.clip_rect, 1.);
+                }
+            }
+            // From bottom to top, like OpenGL.
+            for y in (0..h).rev() {
+                let row: Vec<u8> = pic.px[y * w..][..w].iter().flat_map(|c| [c.r(), c.g(), c.b(), 255]).collect();
+                f.write_all(&row).unwrap();
+            }
+        }
+    }
+    #[test]
+    fn blur() {
+        use super::times;
+        assert_eq!((times(0.), times(5.), times(60.), times(900.)), (1, 1, 10, 12));
+        let big = super::Opts::default().size(60.);
+        assert!((100.0..200.).contains(&big) && super::Opts { best: false, ..Default::default() }.size(60.) < big * 0.6, "{big}");
+    }
     #[test]
     fn names() {
         assert_eq!(crate::win::file_name("a: b/c? \"d\" <e>|*..."), "a b c d e");

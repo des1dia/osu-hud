@@ -294,6 +294,11 @@ impl View {
         self.seek(from);
         self.l.map.rate() * self.speed
     }
+    /// How far the cursor goes between two moments, in points of a 1280×720 picture.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn far(&self, a: f64, b: f64) -> f32 {
+        osr::cursor(&self.l.frames, a).0.distance(osr::cursor(&self.l.frames, b).0) * 720. / 470.
+    }
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn wait_track(&self, stop: &std::sync::atomic::AtomicBool) {
         while !self.l.track.len().1 && !stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -314,10 +319,6 @@ impl View {
     }
     fn record(&mut self, ui: &mut Ui, p: &Prefs) {
         use std::sync::atomic::Ordering::Relaxed;
-        let head = |ui: &mut Ui, t: &str| {
-            ui.add_space(6.);
-            ui.label(RichText::new(t).color(c::dim()));
-        };
         if let Some(j) = export::current() {
             let end = j.end.lock().clone();
             ui.label(RichText::new(&j.name).font(bold(14.)));
@@ -357,20 +358,20 @@ impl View {
             return;
         }
         let o = &mut self.video;
-        head(ui, "Quality");
-        seg(ui, &mut o.h, &[(720, "720p"), (1080, "1080p"), (1440, "1440p")]);
-        head(ui, "Frames per second");
-        seg(ui, &mut o.fps, &[(30, "30"), (60, "60")]);
-        head(ui, "Part");
+        // One line for each choice: the button below must be in sight without scrolling.
+        crate::ui::line(ui, "Size", 62., &mut o.h, &[(720, "720p"), (1080, "1080p"), (1440, "1440p")]);
+        crate::ui::line(ui, "Frames", 62., &mut o.fps, &[(30, "30"), (60, "60"), (120, "120")]);
+        crate::ui::line(ui, "Quality", 62., &mut o.best, &[(false, "Small file"), (true, "Best")]);
         let ab = self.ab.0.zip(self.ab.1).filter(|(a, b)| b > &(a + 200.));
         let mut part = o.range.is_some() && ab.is_some();
-        ui.add_enabled_ui(ab.is_some(), |ui| seg(ui, &mut part, &[(false, "Whole map"), (true, "A–B loop")]));
-        if ab.is_none() {
-            ui.label(RichText::new("To cut a clip, set A and B on the timeline.").color(c::dim()));
-        }
+        ui.add_enabled_ui(ab.is_some(), |ui| crate::ui::line(ui, "Part", 62., &mut part, &[(false, "Whole map"), (true, "A–B loop")])).response.on_disabled_hover_text("To cut a clip, set A and B on the timeline");
         o.range = ab.filter(|_| part);
-        ui.add_space(6.);
-        ui.checkbox(&mut o.sound, "Sound");
+        ui.add_space(4.);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut o.sound, "Sound");
+            ui.add_space(10.);
+            ui.checkbox(&mut o.blur, "Motion blur").on_hover_text("Fast moves look even, as on a screen with more frames per second. Takes longer.");
+        });
         let mut slow = o.speed != 1.;
         if (self.speed - 1.).abs() > 0.01 {
             ui.checkbox(&mut slow, format!("Keep {:.0}% speed", self.speed * 100.));
@@ -381,7 +382,7 @@ impl View {
         let (a, b) = o.range.unwrap_or((self.l.start, self.l.end));
         let secs = ((b - a) / 1000. / self.l.map.rate() / o.speed) as f32;
         ui.add_space(6.);
-        ui.label(format!("{}, up to {:.0} MB", clock(secs), (crate::mp4::bitrate(o.h, o.fps) as f32 + 192_000.) * secs / 8e6));
+        ui.label(format!("{}, about {:.0} MB", clock(secs), o.size(secs)));
         ui.label(RichText::new("Skin, cursor, dim and overlays are taken from Settings.").color(c::dim()));
         ui.add_space(6.);
         if crate::ui::main_button(ui, "Export to MP4", true) {
@@ -830,9 +831,8 @@ impl View {
         let full = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
         if p.trail
             && let Some((x, s)) = l.skin.tex(ctx, "cursortrail") {
-                for n in (1..14).rev() {
-                    let q = osr::cursor(&l.frames, t - n as f64 * 9.).0;
-                    painter.image(x.id(), Rect::from_center_size(at(q), s * u), full, alpha(Color32::WHITE, 1. - n as f32 / 14.));
+                for (q, age) in trail(&l.frames, t, (s.x * 0.625 * p.cursor / 2.5).max(2.)) {
+                    painter.image(x.id(), Rect::from_center_size(at(q), s * u), full, alpha(Color32::WHITE, 1. - age));
                 }
             }
         let (q, _) = osr::cursor(&l.frames, t);
@@ -1325,6 +1325,31 @@ impl Loaded {
         self.skin.map_dir()
     }
 }
+/// Places for the marks of the cursor trail, the oldest first: an even line without gaps, however fast the cursor is.
+/// The second number is the age, from 0 to 1. `step` is in the units of the play field.
+fn trail(f: &[Frame], t: f64, step: f32) -> Vec<(Pos2, f32)> {
+    const LIFE: f64 = 126.;
+    let mut out = vec![];
+    let (mut p, mut at) = (osr::cursor(f, t).0, t);
+    let mut left = step;
+    // Every millisecond would be too much for a slow cursor and too little for a fast one.
+    for n in 1..=63 {
+        let u = t - LIFE * n as f64 / 63.;
+        let q = osr::cursor(f, u).0;
+        let d = p.distance(q);
+        let mut done = 0.;
+        while d - done >= left && out.len() < 400 {
+            done += left;
+            left = step;
+            let k = done / d;
+            out.push((p + (q - p) * k, ((t - (at + (u - at) * k as f64)) / LIFE) as f32));
+        }
+        left -= d - done;
+        (p, at) = (q, u);
+    }
+    out.reverse();
+    out
+}
 fn number(p: &Painter, ctx: &egui::Context, s: &mut Skin, n: u32, c: Pos2, k: f32, tint: Color32) {
     let d: Vec<_> = n.to_string().chars().filter_map(|x| s.tex(ctx, &format!("n{x}"))).collect();
     if d.len() != n.to_string().len() {
@@ -1416,4 +1441,17 @@ pub fn icon(p: &Painter, c: Pos2, i: Icon, col: Color32) {
             }
         }
     }
+}
+
+/// The trail has no gaps at any speed, and a cursor that stands still leaves none.
+#[cfg(test)]
+#[test]
+fn even_trail() {
+    let f = |k: f32| -> Vec<Frame> { (0..40).map(|i| Frame { t: i * 16, x: i as f32 * k, y: (i % 2) as f32, keys: 0 }).collect() };
+    for speed in [0.5, 4., 60.] {
+        let l = trail(&f(speed), 400., 5.);
+        assert!(l.len() as f32 > speed && l.windows(2).all(|w| (w[0].0.distance(w[1].0) - 5.).abs() < 1.5 && w[0].1 > w[1].1), "{speed}: {}", l.len());
+        assert!(l.iter().all(|p| (0.0..=1.).contains(&p.1)));
+    }
+    assert!(trail(&[Frame { t: 0, x: 9., y: 9., keys: 0 }; 2], 400., 5.).is_empty());
 }

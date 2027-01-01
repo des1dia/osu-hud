@@ -6,6 +6,9 @@ use crate::{
 use egui::{Area, Color32, Context, CursorIcon, Id, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2};
 
 pub const HEAD: f32 = 32.;
+/// Room for the buttons at the bottom of the screen.
+pub const DOCK: f32 = 96.;
+const ROUND: f32 = 10.;
 const SNAP: f32 = 12.;
 const EDGE: f32 = 6.;
 const BTN: f32 = 28.;
@@ -53,11 +56,10 @@ pub struct Wm {
     pub screen: Vec2,
     pub dirty: bool,
     pub playing: bool,
-    pub pop: bool,
     pub counter: Counter,
 }
 pub fn full(screen: Vec2) -> Rect {
-    Rect::from_min_size(Pos2::ZERO, screen - vec2(0., 70.))
+    Rect::from_min_size(Pos2::ZERO, screen - vec2(0., DOCK))
 }
 fn clamp(r: Rect, min: Vec2, screen: Vec2) -> Rect {
     let size = r.size().max(min).min(screen.max(min));
@@ -119,7 +121,7 @@ pub fn list<R>(ui: &mut Ui, area: egui::ScrollArea, f: impl FnOnce(&mut Ui) -> R
 
 impl Wm {
     pub fn new(wins: Vec<Win>, screen: Vec2, saved: &Layout) -> Self {
-        let mut wm = Self { wins, screen, dirty: false, playing: false, pop: false, counter: saved.counter };
+        let mut wm = Self { wins, screen, dirty: false, playing: false, counter: saved.counter };
         for w in &mut wm.wins {
             if let Some(l) = saved.wins.get(w.id) {
                 let size = vec2(l.w, l.h);
@@ -247,8 +249,7 @@ impl Wm {
     }
 
     pub fn show(&mut self, ctx: &Context, i: usize, menu: bool, opacity: f32, body: impl FnOnce(&mut Ui)) {
-        let pop = !menu && self.pop && self.wins[i].id == "session";
-        if !pop && (!self.wins[i].open || !(menu || self.wins[i].pin == Pin::Always || (self.wins[i].pin == Pin::Menus && !self.playing))) {
+        if !self.wins[i].open || !(menu || self.wins[i].pin == Pin::Always || (self.wins[i].pin == Pin::Menus && !self.playing)) {
             return;
         }
         let (id, title, mut rect) = (Id::new(self.wins[i].id), self.wins[i].title, self.wins[i].rect);
@@ -269,7 +270,7 @@ impl Wm {
             let opacity = if menu && self.wins[i].pin == Pin::Off { 1. } else { own };
             let bg = Color32::from_rgba_unmultiplied(c::ink().r(), c::ink().g(), c::ink().b(), (opacity * 255.) as u8);
             let line = if !menu { Color32::TRANSPARENT } else if top { c::accent() } else { c::line() };
-            ui.painter().rect(rect, 7., bg, Stroke::new(1., line), StrokeKind::Inside);
+            ui.painter().rect(rect, ROUND, bg, Stroke::new(1., line), StrokeKind::Inside);
             if menu {
                 self.head(ui, i, rect, title);
             }
@@ -301,6 +302,11 @@ impl Wm {
                 if z == 1. {
                     c.set_clip_rect(clip);
                 }
+                if !menu {
+                    // Nothing to drag here without the overlay.
+                    let s = &mut c.spacing_mut().scroll;
+                    (s.floating_allocated_width, s.dormant_handle_opacity, s.dormant_background_opacity) = (0., 0., 0.);
+                }
                 let spot = c.painter().add(egui::Shape::Noop);
                 body(&mut c);
                 if z != 1. {
@@ -318,7 +324,8 @@ impl Wm {
     fn head(&mut self, ui: &mut Ui, i: usize, rect: Rect, title: &str) {
         let bar = Rect::from_min_size(rect.min, vec2(rect.width(), HEAD));
         let p = ui.painter().clone();
-        let round = egui::CornerRadius { nw: 7, ne: 7, sw: if self.wins[i].rolled { 7 } else { 0 }, se: if self.wins[i].rolled { 7 } else { 0 } };
+        let low = if self.wins[i].rolled { 9 } else { 0 };
+        let round = egui::CornerRadius { nw: 9, ne: 9, sw: low, se: low };
         p.rect_filled(bar.shrink(1.), round, c::raise());
         let drag = ui.interact(Rect::from_min_max(bar.min, bar.max - vec2(BTN * 5., 0.)), ui.id().with("head"), Sense::click_and_drag());
         p.with_clip_rect(drag.rect).text(bar.left_center() + vec2(12., 0.), egui::Align2::LEFT_CENTER, title, bold(13.5), c::text());
@@ -342,7 +349,7 @@ impl Wm {
             let resp = ui.interact(r, ui.id().with(("btn", k)), Sense::click());
             let hot = resp.hovered();
             if hot {
-                p.rect_filled(r.shrink(1.), if k == 4 { 5. } else { 0. }, if k == 4 { c::red() } else { c::hover() });
+                p.rect_filled(r.shrink2(vec2(1., 3.)), if k == 4 { 8. } else { 5. }, if k == 4 { c::red() } else { c::hover() });
             }
             let c = if k == 1 && self.wins[i].pin != Pin::Off { c::accent() } else if hot && k == 4 { c::ink() } else if hot { c::text() } else { c::dim() };
             let (s, o) = (Stroke::new(1.5, c), r.center());

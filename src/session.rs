@@ -16,6 +16,9 @@ pub enum End {
 #[derive(Debug, Clone, Default)]
 pub struct Attempt {
     pub md5: String,
+    pub id: i32,
+    pub set: i32,
+    pub path: String,
     pub title: String,
     pub version: String,
     pub acc: f32,
@@ -98,7 +101,7 @@ impl Session {
                     return self.plays.len() > before;
                 }
                 let b = &d.beatmap;
-                let a = Attempt { md5: b.checksum.clone(), title: b.title.clone(), version: b.version.clone(), stars: b.stats.stars.total, objects: b.stats.objects, ar: b.stats.ar.converted, length: ((b.time.last_object - b.time.first_object) / 1000.).max(0.), class: d.mods.and_then(Class::of), ..Default::default() };
+                let a = Attempt { md5: b.checksum.clone(), id: b.id, set: b.set, path: b.path.clone(), title: b.title.clone(), version: b.version.clone(), stars: b.stats.stars.total, objects: b.stats.objects, ar: b.stats.ar.converted, length: ((b.time.last_object - b.time.first_object) / 1000.).max(0.), class: d.mods.and_then(Class::of), ..Default::default() };
                 self.cur = Some(Cur { md5: d.beatmap.checksum.clone(), started: now, t, score: 0., hits: 0, failed: false, seen: [0; 3], a });
             }
             let c = self.cur.as_mut().unwrap();

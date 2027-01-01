@@ -12,8 +12,9 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. pp cou
 - Strong and weak skills, lost pp and plays worth a retry
 - Map picks for one goal: training, weak spots, farm, warm-up or challenge. Filters: skills, mods, stars, length, BPM, AR, OD, CS
 - Labels on every map: what it trains and why it was picked
-- Map pools without osu! collections. Ctrl + PageDown and Ctrl + PageUp switch maps in song select
-- Your form today, session stats and mistakes right after a play, multiplayer too
+- Map pools with your own names. Ctrl + PageDown and Ctrl + PageUp switch maps in song select
+- Your form today and every play of the session, multiplayer too
+- The last play: where you missed and why, one click to watch or practice that moment
 - Panels you can move, resize and pin. Text size and background are set for each panel
 
 ## Launcher
@@ -21,9 +22,9 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. pp cou
 | | |
 | --- | --- |
 | ![Maps](docs/maps.png) **Maps.** Search like `stars>5 bpm>180 length<2:00`, by artist, mapper, tag, genre and play style | ![Nostalgia](docs/nostalgia.png) **Nostalgia.** Random maps you have not played for months or years |
-| ![Trainer](docs/trainer.png) **Trainer.** A copy of a map with another speed, AR, OD, CS and HP. **Practice** loops a hard part at 75, 90 and 100% speed | ![Replay viewer](docs/replay.png) **Replays.** Your skin, every mistake with its cause, slow motion, loops and MP4 export |
+| ![Trainer](docs/trainer.png) **Trainer.** A copy of a map with another speed, AR, OD, CS and HP. **Practice** loops a hard part at 75, 90 and 100% speed | ![Replay viewer](docs/replay.png) **Replays.** Your skin, every mistake with its cause, slow motion, loops and MP4 export up to 1440p and 120 fps |
 
-**Send a replay to a friend** in two clicks, right after a play. They get a code in the osu! chat, and their HUD turns it into a Download button.
+**Send a replay to a friend** in two clicks, right after a play. They get a code in the osu! chat, and their HUD turns it into a Download button. Only real osu! replays can be sent and received.
 
 Also: autoplay of a map before you play it, mistakes that repeat in many replays, a music player with your maps, friends and chat with notifications, 6 backgrounds and any accent color.
 

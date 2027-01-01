@@ -8,7 +8,9 @@ use crate::{
     mods::Class,
     recommend::Goal,
     images::{self, Images, Job},
-    session::{End, Session},
+    session::{Attempt, End, Session},
+    kit::{Cover, FOOT, above, but, chip, cover, foot, group, tiles, tip, title},
+    signs::{Sign, sign},
     training::Training,
     pools::Entry,
     theme::*,
@@ -20,11 +22,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, PartialEq)]
+/// Pages of the Player widget.
+#[derive(Clone, Copy, PartialEq, Default)]
 enum Part {
+    #[default]
+    All,
     Skills,
     Loss,
     Retry,
+    Progress,
 }
 pub enum Act {
     Weak,
@@ -45,6 +51,7 @@ pub enum Act {
     Start,
     Practice(String, Option<f64>),
     Look(Preset),
+    Quit,
     /// Open the launcher with these arguments.
     Launcher(Vec<String>),
     Send(crate::send::Item),
@@ -57,15 +64,15 @@ pub enum Preset {
     Reset,
 }
 #[derive(Clone, Copy, PartialEq, Default)]
-enum PlayTab {
+enum MapTab {
     #[default]
-    Session,
+    Map,
     Last,
-    Progress,
 }
 pub enum PoolEdit {
     Pick(usize),
     New,
+    Rename(String),
     Delete,
     Remove(usize),
 }
@@ -75,9 +82,11 @@ pub struct Hud {
     wm: Wm,
     layout: Layout,
     maps: Maps,
-    detail: Option<Part>,
-    play_tab: PlayTab,
+    part: Part,
+    map_tab: MapTab,
+    /// Plays so far. A new one puts a dot on the Last play tab, and nothing opens by itself.
     seen: usize,
+    fresh: bool,
     toasts: Vec<(String, Kind, Instant)>,
     save_at: Option<Instant>,
     was_menu: bool,
@@ -133,6 +142,15 @@ pub fn seg<T: PartialEq + Copy>(ui: &mut Ui, v: &mut T, items: &[(T, &str)]) -> 
     });
     hit
 }
+/// A name on the left and a choice next to it.
+pub fn line<T: PartialEq + Copy>(ui: &mut Ui, name: &str, w: f32, v: &mut T, items: &[(T, &str)]) -> bool {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(w, 20.), Sense::hover());
+        let e = ui.scope(|ui| seg(ui, v, items));
+        cut(ui, name, FontId::proportional(14.), c::dim(), pos2(r.min.x, e.response.rect.center().y - 9.), w);
+        e.inner
+    }).inner
+}
 pub fn stats(ui: &mut Ui, items: &[(&str, String, Color32)]) {
     let w = ui.available_width();
     let n = ((w / 104.) as usize).clamp(1, items.len());
@@ -171,13 +189,14 @@ pub fn type_name(s: Skill) -> &'static str {
 fn windows(s: Vec2) -> Vec<Win> {
     let r = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
     let wide = s.x >= 1500.;
+    let half = ((s.y - crate::wm::DOCK - 40.) / 2.).clamp(300., 560.);
     let mut w = vec![
         Win::new("pp", "pp counter", r(24., s.y - 220., 250., 150.), vec2(170., 92.)),
-        Win::new("main", "Player", r(24., 24., 400., (s.y - 260.).clamp(200., 512.)), vec2(330., 200.)),
+        Win::new("main", "Player", r(24., 24., 400., (s.y - 260.).clamp(200., 590.)), vec2(330., 200.)),
         Win::new("maps", "Maps", r((s.x - 624.).max(24.), 24., 600., (s.y - 130.).clamp(300., 860.)), vec2(496., 300.)),
-        Win::new("session", "Session", r(460., 24., 400., (s.y - 400.).clamp(300., 640.)), vec2(340., 240.)),
-        Win::new("map", "Current map", r(460., 40. + (s.y - 400.).clamp(300., 640.), 400., 380.), vec2(300., 160.)),
-        Win::new("look", "Panels", r(s.x / 2. - 215., (s.y / 2. - 300.).max(10.), 430., (s.y - 120.).clamp(300., 620.)), vec2(400., 200.)),
+        Win::new("session", "Session", r(460., 24., 400., half), vec2(340., 240.)),
+        Win::new("map", "Current map", r(460., 40. + half, 400., half), vec2(340., 240.)),
+        Win::new("look", "Customize", r(s.x / 2. - 215., (s.y / 2. - 300.).max(10.), 430., (s.y - 120.).clamp(300., 620.)), vec2(400., 200.)),
     ];
     (w[3].open, w[4].open, w[5].open) = (wide, wide, false);
     w[0].pin = Pin::Always;
@@ -194,7 +213,7 @@ impl Hud {
         let toasts = vec![(format!("Overlay ready. Press {hot}"), Kind::Ok, Instant::now())];
         let h = hub.clone();
         let images = Images::new(Arc::new(move || h.wake()));
-        Self { hub, images, wm, layout, maps: Maps::default(), detail: None, play_tab: PlayTab::Session, seen: 0, toasts, save_at: None, was_menu: false, send: None }
+        Self { hub, images, wm, layout, maps: Maps::default(), part: Part::All, map_tab: MapTab::Map, seen: 0, fresh: false, toasts, save_at: None, was_menu: false, send: None }
     }
     pub fn scale(&self) -> f32 {
         self.layout.scale
@@ -229,55 +248,54 @@ impl Hud {
                 }
             }
             let time = hub.now();
-            (self.wm.playing, self.wm.pop) = (st.tick.play, self.layout.pop && st.last.is_some() && st.tick.live && !st.tick.play);
+            self.wm.playing = st.tick.play;
             let op = self.layout.opacity;
             let s = &*st;
             if s.session.plays.len() != self.seen {
+                self.fresh = s.session.plays.len() > self.seen && s.last.is_some();
                 self.seen = s.session.plays.len();
-                if s.last.is_some() && !menu {
-                    self.play_tab = PlayTab::Last;
-                }
             }
             // Nothing to show before a map: no empty box either.
             let cnt = self.wm.counter;
             if menu || !s.game || s.tick.live || cnt.before.contains(&true) {
                 self.wm.show(ctx, 0, menu, op, |ui| pp(ui, s, &cnt));
             }
-            let det = &mut self.detail;
-            self.wm.show(ctx, 1, menu, op, |ui| scroll(ui, |ui| player(ui, s, det, menu, &mut acts)));
+            let part = &mut self.part;
+            self.wm.show(ctx, 1, menu, op, |ui| player(ui, s, part, menu, &mut acts));
             let maps = &mut self.maps;
             self.wm.show(ctx, 2, menu, op, |ui| maps.show(ui, s, menu, images, &mut acts));
+            self.wm.show(ctx, 3, menu, op, |ui| session(ui, s, menu, images, time, &mut acts));
             let hot = hub.cfg.hotkey.text();
-            let (tab, pop, send) = (&mut self.play_tab, self.wm.pop, &mut self.send);
-            self.wm.show(ctx, 3, menu, op, |ui| {
+            let (tab, send, fresh) = (&mut self.map_tab, &mut self.send, &mut self.fresh);
+            self.wm.show(ctx, 4, menu, op, |ui| {
+                // It is on the screen already: nothing to point at.
+                *fresh &= !(menu && *tab == MapTab::Last);
                 if menu {
-                    tabs(ui, tab, &[(PlayTab::Session, "Session"), (PlayTab::Last, "Last play"), (PlayTab::Progress, "Progress")]);
+                    tabs_with(ui, tab, &[(MapTab::Map, "Map"), (MapTab::Last, "Last play")], fresh.then_some(MapTab::Last));
                 }
-                let tab = if pop && !menu { PlayTab::Last } else { *tab };
-                ui.push_id(tab as u8, |ui| match tab {
-                    PlayTab::Session => scroll(ui, |ui| session(ui, s, time, &mut acts)),
-                    PlayTab::Last => match send {
-                        Some(p) if menu => {
-                            let at = ui.cursor().min;
-                            cut(ui, &format!("Send: {}", p.item.title), bold(15.), c::text(), at, ui.available_width() - 4.);
-                            ui.add_space(26.);
-                            let h = ui.available_height();
-                            if p.show(ui, images, h) {
-                                *send = None;
+                ui.push_id(*tab as u8, |ui| match tab {
+                    MapTab::Map => map(ui, s, menu, images, &mut acts),
+                    MapTab::Last => {
+                        match send {
+                            Some(p) if menu => {
+                                let at = ui.cursor().min;
+                                cut(ui, &format!("Send: {}", p.item.title), bold(15.), c::text(), at, ui.available_width() - 4.);
+                                ui.add_space(26.);
+                                let h = ui.available_height();
+                                if p.show(ui, images, h) {
+                                    *send = None;
+                                }
                             }
+                            _ => last(ui, s, menu, &hot, images, &mut acts),
                         }
-                        _ => last(ui, s, menu, &hot, &mut acts),
-                    },
-                    PlayTab::Progress => scroll(ui, |ui| progress(ui, &s.training)),
+                    }
                 });
             });
-            self.wm.show(ctx, 4, menu, op, |ui| scroll(ui, |ui| map(ui, s, menu, images, &mut acts)));
             let (mut o, mut z) = (op, self.layout.scale);
-            let mut pop = self.layout.pop;
             // Read again: the small window of the counter may have changed it in this frame.
             let mut cnt = self.wm.counter;
             let mut pins: Vec<_> = self.wm.wins.iter().filter(|w| w.id != "look").map(|w| (w.title, w.open, w.pin)).collect();
-            self.wm.show(ctx, 5, menu, op, |ui| scroll(ui, |ui| look(ui, &mut o, &mut z, &mut pop, &mut cnt, &mut pins, &hot, &mut acts)));
+            self.wm.show(ctx, 5, menu, op, |ui| scroll(ui, |ui| look(ui, &mut o, &mut z, &mut cnt, &mut pins, &hot, &mut acts)));
             for (w, (_, open, pin)) in self.wm.wins.iter_mut().filter(|w| w.id != "look").zip(pins) {
                 if (w.open, w.pin) != (open, pin) {
                     (w.open, w.pin, self.wm.dirty) = (open, pin, true);
@@ -286,14 +304,14 @@ impl Hud {
             if cnt != self.wm.counter {
                 (self.wm.counter, self.wm.dirty) = (cnt, true);
             }
-            if (o, z, pop) != (op, self.layout.scale, self.layout.pop) {
-                (self.layout.opacity, self.layout.scale, self.layout.pop) = (o, z, pop);
+            if (o, z) != (op, self.layout.scale) {
+                (self.layout.opacity, self.layout.scale) = (o, z);
                 self.wm.dirty = true;
             }
             if menu {
-                match self.bar(ctx) {
+                match self.bar(ctx, screen.x / self.layout.scale) {
                     Some(true) => st.menu = false,
-                    Some(false) => st.quit = true,
+                    Some(false) => acts.push(Act::Launcher(vec![])),
                     None => {}
                 }
                 ctx.request_repaint_after(Duration::from_secs(1));
@@ -319,6 +337,7 @@ impl Hud {
                     self.send = Some(crate::send::Picker::new(i, move || hub.wake()));
                 }
                 Act::Look(p) => self.preset(p, screen),
+                Act::Quit => hub.update(|s| s.quit = true),
                 Act::Save | Act::Start => {
                     let name = hub.update(|s| {
                         let (name, maps, fresh) = s.rec.as_ref()?.pool(&self.maps.q)?;
@@ -349,13 +368,26 @@ impl Hud {
                     });
                     hub.io(Io::Pools(Some(name)));
                 }
+                Act::PoolEdit(PoolEdit::Rename(name)) => match hub.update(|s| s.pools.rename(&name)) {
+                    Ok(Some((old, new))) => hub.io(Io::Rename(old, new)),
+                    Ok(None) => {}
+                    Err(e) => {
+                        hub.toast(e, Kind::Bad);
+                        self.maps.name_it(name);
+                    }
+                },
                 Act::PoolEdit(e) => {
+                    let new = matches!(e, PoolEdit::New);
                     hub.update(|s| match e {
                         PoolEdit::Pick(i) => s.pools.now = i,
                         PoolEdit::New => s.pools.create(),
                         PoolEdit::Delete => s.pools.delete(),
                         PoolEdit::Remove(i) => s.pools.remove(i),
+                        PoolEdit::Rename(_) => {}
                     });
+                    if let Some(n) = hub.state.lock().pools.current().filter(|_| new).map(|p| p.name.clone()) {
+                        self.maps.name_it(n);
+                    }
                     hub.io(Io::Pools(None));
                 }
                 Act::Step(d) => hub.io(Io::Step(d)),
@@ -409,36 +441,61 @@ impl Hud {
         self.layout.opacity = if matches!(p, Preset::Stream) { 0.25 } else { 0.75 };
         self.wm.dirty = true;
     }
-    fn bar(&mut self, ctx: &Context) -> Option<bool> {
+    /// The buttons at the bottom: windows, widgets, and the rest. Returns: true to close the overlay, false to open the launcher.
+    fn bar(&mut self, ctx: &Context, width: f32) -> Option<bool> {
+        const H: f32 = 54.;
+        const PAD: f32 = 5.;
+        /// Room for the names of the groups: they sit on the upper edge.
+        const CAP: f32 = 9.;
+        // Order of the windows: pp, player, maps, session, current map, customize.
+        const PARTS: [(&str, &[(usize, Sign)]); 4] = [("Windows", &[(2, Sign::Maps), (4, Sign::Disc)]), ("Widgets", &[(0, Sign::Gauge), (1, Sign::Person), (3, Sign::Pulse)]), ("", &[(5, Sign::Tune)]), ("", &[(6, Sign::Launcher), (7, Sign::Close)])];
         let mut out = None;
-        Area::new(Id::new("bar")).order(Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(0., -14.)).fade_in(false).show(ctx, |ui| {
-            egui::Frame::new().fill(c::ink()).stroke(Stroke::new(1., c::line())).corner_radius(9.).inner_margin(5.).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.;
-                    let top = ui.memory(|m| m.areas().top_layer_id(Order::Middle)).map(|l| l.id);
-                    for w in &mut self.wm.wins {
-                        let id = Id::new(w.id);
-                        let b = ui.add(egui::Button::new(RichText::new(w.title).color(if w.open { c::text() } else { c::dim() })).fill(if w.open { c::raise() } else { Color32::TRANSPARENT }));
-                        if w.open {
-                            ui.painter().hline(b.rect.shrink(4.).x_range(), b.rect.max.y - 1., Stroke::new(2., c::accent()));
-                        }
-                        if b.clicked() {
-                            w.open = !w.open || top != Some(id);
-                            if w.open {
-                                ui.ctx().move_to_top(egui::LayerId::new(Order::Middle, id));
-                            }
-                            self.wm.dirty = true;
-                        }
+        let w = ((width - 110.) / 8.).clamp(56., 82.);
+        let all = PARTS.iter().map(|p| p.1.len() as f32 * w + PAD * 2.).sum::<f32>() + 10. * 3.;
+        Area::new(Id::new("bar")).order(Order::Foreground).anchor(Align2::CENTER_BOTTOM, vec2(0., -12.)).fade_in(false).show(ctx, |ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(all, H + PAD * 2. + CAP * 1.6), Sense::hover());
+            let top = ui.memory(|m| m.areas().top_layer_id(Order::Middle)).map(|l| l.id);
+            let mut x = r.min.x;
+            for (name, l) in PARTS {
+                let b = Rect::from_min_max(pos2(x, r.min.y + CAP), pos2(x + l.len() as f32 * w + PAD * 2., r.max.y));
+                ui.painter().rect(b, 14., c::ink(), Stroke::new(1., c::line()), egui::StrokeKind::Inside);
+                if !name.is_empty() {
+                    let g = ui.painter().layout_no_wrap(name.to_owned(), bold(11.), c::dim());
+                    let q = Rect::from_center_size(pos2(b.center().x, b.min.y), vec2(g.size().x + 18., CAP * 2.));
+                    ui.painter().rect(q, CAP, c::ink(), Stroke::new(1., c::line()), egui::StrokeKind::Inside);
+                    ui.painter().galley(q.center() - g.size() / 2., g, c::dim());
+                }
+                for (n, (i, s)) in l.iter().enumerate() {
+                    let q = Rect::from_min_size(pos2(b.min.x + PAD + w * n as f32, b.max.y - PAD - H), vec2(w, H));
+                    let e = ui.interact(q, ui.id().with(("dock", *i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let (text, open) = match i {
+                        6 => ("Launcher", false),
+                        7 => ("Close", false),
+                        i => (self.wm.wins[*i].title, self.wm.wins[*i].open),
+                    };
+                    let (hot, p) = (e.hovered(), ui.painter());
+                    if open || hot {
+                        p.rect_filled(q.shrink2(vec2(1.5, 0.)), 10., if open { c::ink().lerp_to_gamma(c::accent(), if hot { 0.28 } else { 0.18 }) } else { c::hover() });
                     }
-                    ui.separator();
-                    if ui.button("Close").clicked() {
-                        out = Some(true);
+                    sign(p, q.center() - vec2(0., 8.), *s, if open { c::accent() } else if hot { c::text() } else { c::dim() }, 0.95);
+                    p.text(pos2(q.center().x, q.max.y - 13.), Align2::CENTER_CENTER, text, if open { bold(12.) } else { FontId::proportional(12.) }, if open || hot { c::text() } else { c::dim() });
+                    if !e.clicked() {
+                        continue;
                     }
-                    if ui.add(egui::Button::new(RichText::new("Stop HUD").font(bold(14.)).color(c::ink())).fill(c::red())).on_hover_text("Shut the program down completely").clicked() {
-                        out = Some(false);
+                    if *i > 5 {
+                        out = Some(*i == 7);
+                        continue;
                     }
-                });
-            });
+                    let w = &mut self.wm.wins[*i];
+                    let id = Id::new(w.id);
+                    w.open = !w.open || top != Some(id);
+                    if w.open {
+                        ui.ctx().move_to_top(egui::LayerId::new(Order::Middle, id));
+                    }
+                    self.wm.dirty = true;
+                }
+                x = b.max.x + 10.;
+            }
         });
         out
     }
@@ -638,7 +695,7 @@ fn progress(ui: &mut Ui, t: &Training) {
         dim(ui, "The first one comes with your Training list.");
     }
 }
-fn player(ui: &mut Ui, s: &State, det: &mut Option<Part>, menu: bool, acts: &mut Vec<Act>) {
+fn player(ui: &mut Ui, s: &State, page: &mut Part, menu: bool, acts: &mut Vec<Act>) {
     let Some(a) = &s.analysis else {
         ui.label(RichText::new(s.player.as_deref().unwrap_or("Player not detected")).font(bold(18.)));
         if s.loading {
@@ -651,25 +708,36 @@ fn player(ui: &mut Ui, s: &State, det: &mut Option<Part>, menu: bool, acts: &mut
         }
         return;
     };
-    if let (true, Some(part)) = (menu, det.as_mut()) {
-        let mut back = false;
-        ui.spacing_mut().interact_size.y = 31.;
-        ui.horizontal(|ui| {
-            back = ui.button("‹  Overview").clicked();
-            seg(ui, part, &[(Part::Skills, "Skills"), (Part::Loss, "Lost pp"), (Part::Retry, "Retry")]);
-        });
-        ui.add_space(12.);
-        match part {
-            Part::Skills => part_skills(ui, a, s.source),
-            Part::Loss => part_loss(ui, a),
-            Part::Retry => part_retry(ui, a),
+    if menu {
+        tabs(ui, page, &[(Part::All, "Overview"), (Part::Skills, "Skills"), (Part::Loss, "Lost pp"), (Part::Retry, "Retry"), (Part::Progress, "Progress")]);
+        ui.add_space(4.);
+        if *page != Part::All {
+            ui.push_id(*page as u8, |ui| {
+                scroll(ui, |ui| match page {
+                    Part::All => {}
+                    Part::Skills => part_skills(ui, a, s.source),
+                    Part::Loss => part_loss(ui, a),
+                    Part::Retry => part_retry(ui, a),
+                    Part::Progress => progress(ui, &s.training),
+                })
+            });
+            return;
         }
-        if back {
-            *det = None;
-        }
-        return;
     }
-
+    above(ui, if menu { FOOT } else { 0. }, |ui| {
+        // In a low window the chart gets smaller before the list has to scroll.
+        let chart = (ui.available_height() - 210.).clamp(178., 236.);
+        scroll(ui, |ui| overview(ui, s, a, chart));
+    });
+    if menu {
+        match foot(ui, &[but(Sign::Target, "Train weak spots").main().hint("Find maps for your weakest skill"), but(Sign::Refresh, "Refresh").on(!s.loading).hint("Read your scores again")]) {
+            Some(0) => acts.push(Act::Weak),
+            Some(_) => acts.push(Act::Analyze),
+            None => {}
+        }
+    }
+}
+fn overview(ui: &mut Ui, s: &State, a: &Analysis, chart: f32) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
     cut(ui, s.player.as_deref().unwrap_or("Player not detected"), bold(22.), c::text(), r.min, r.width() - 130.);
     let mut line = if s.rank > 0 { format!("#{}", spaced(s.rank)) } else { s.source.to_owned() };
@@ -683,7 +751,7 @@ fn player(ui: &mut Ui, s: &State, det: &mut Option<Part>, menu: bool, acts: &mut
     }
     ui.add_space(6.);
 
-    radar(ui, a);
+    radar(ui, a, chart);
     ui.add_space(10.);
 
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.), Sense::hover());
@@ -699,24 +767,10 @@ fn player(ui: &mut Ui, s: &State, det: &mut Option<Part>, menu: bool, acts: &mut
         }
     }
     ui.add_space(10.);
-    triple(ui, &[("Comfort", format!("{:.2}★", a.comfort)), ("Accuracy", format!("{:.2}%", a.acc)), ("Top 5", format!("{:.0} pp", a.level))]);
+    tiles(ui, &[("Comfort", format!("{:.2}★", a.comfort), c::text()), ("Accuracy", format!("{:.2}%", a.acc), c::text()), ("Top 5", format!("{:.0} pp", a.level), c::text())]);
     if let Some(n) = &s.note {
         ui.add_space(6.);
         note(ui, None, n);
-    }
-    if menu {
-        ui.add_space(12.);
-        ui.horizontal(|ui| {
-            if main_button(ui, "Details", true) {
-                *det = Some(Part::Skills);
-            }
-            if ui.button("Train weak spots").on_hover_text("Find maps for your weakest skill").clicked() {
-                acts.push(Act::Weak);
-            }
-            if ui.add_enabled(!s.loading, egui::Button::new("Refresh")).clicked() {
-                acts.push(Act::Analyze);
-            }
-        });
     }
 }
 fn triple(ui: &mut Ui, items: &[(&str, String)]) {
@@ -731,15 +785,15 @@ fn triple(ui: &mut Ui, items: &[(&str, String)]) {
         }
     }
 }
-fn radar(ui: &mut Ui, a: &Analysis) {
+fn radar(ui: &mut Ui, a: &Analysis, h: f32) {
     use crate::analyzer::{Accuracy, Consistency};
     let order = [Aim, HighAr, Speed, Stamina, Consistency, Accuracy, LowAr];
     let axes: Vec<(Skill, f32)> = order.iter().filter_map(|k| Some((*k, a.skills.iter().find(|s| s.skill == *k)?.value? as f32))).collect();
     if axes.len() < 3 {
         return skills(ui, a);
     }
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 218.), Sense::hover());
-    let (c, rad) = (r.center() + vec2(0., 5.), 78.);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    let (c, rad) = (r.center() + vec2(0., 5.), h / 2. - 31.);
     let n = axes.len();
     let at = |i: usize, k: f32| c + Vec2::angled(std::f32::consts::TAU * (i % n) as f32 / n as f32 - std::f32::consts::FRAC_PI_2) * rad * k;
     // Skills usually lie between 60 and 100, so the centre is not zero.
@@ -781,7 +835,7 @@ fn part_skills(ui: &mut Ui, a: &Analysis, source: &str) {
     ui.label(RichText::new("What to work on").font(bold(15.)));
     ui.add_space(4.);
     for k in &a.weak {
-        tip(ui, k.name(), k.tip());
+        work(ui, k.name(), k.tip());
         ui.add_space(4.);
     }
     let by: Vec<_> = [Class::NM, Class::HR, Class::DT].into_iter().filter_map(|c| Some((c.name(), format!("{:.2}★", a.comfort_by[c as usize]?)))).collect();
@@ -792,7 +846,7 @@ fn part_skills(ui: &mut Ui, a: &Analysis, source: &str) {
         triple(ui, &by);
     }
 }
-fn tip(ui: &mut Ui, title: &str, t: &str) {
+fn work(ui: &mut Ui, title: &str, t: &str) {
     let w = ui.available_width();
     let g = ui.painter().layout(t.to_owned(), FontId::proportional(13.5), c::text(), w - 28.);
     let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y + 38.), Sense::hover());
@@ -827,7 +881,7 @@ fn part_loss(ui: &mut Ui, a: &Analysis) {
     }
     ui.add_space(10.);
     let k = if miss > acc { Skill::Consistency } else { Skill::Accuracy };
-    tip(ui, if miss > acc { "Misses cost you more" } else { "Accuracy costs you more" }, k.tip());
+    work(ui, if miss > acc { "Misses cost you more" } else { "Accuracy costs you more" }, k.tip());
 }
 fn part_retry(ui: &mut Ui, a: &Analysis) {
     if a.chokes.is_empty() {
@@ -868,6 +922,10 @@ fn skills(ui: &mut Ui, a: &Analysis) {
 
 /// True: a tab was clicked, the open one too.
 pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, v: &mut T, l: &[(T, &str)]) -> bool {
+    tabs_with(ui, v, l, None)
+}
+/// The same with a dot on the tab that has something new.
+fn tabs_with<T: PartialEq + Copy>(ui: &mut Ui, v: &mut T, l: &[(T, &str)], dot: Option<T>) -> bool {
     let mut hit = false;
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
     let w = (r.width() / l.len() as f32).min(150.);
@@ -876,7 +934,12 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, v: &mut T, l: &[(T, &str)]) -> boo
         let b = Rect::from_min_size(r.min + vec2(w * i as f32, 0.), vec2(w, 30.));
         let e = ui.interact(b, ui.id().with(("tab", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let on = *v == *k;
-        ui.painter().text(b.center(), Align2::CENTER_CENTER, t, bold(14.), if on || e.hovered() { c::text() } else { c::dim() });
+        let g = ui.painter().layout_no_wrap((*t).to_owned(), bold(14.), c::text());
+        let size = 14. * ((w - 10.) / g.size().x).min(1.);
+        let q = ui.painter().text(b.center(), Align2::CENTER_CENTER, t, bold(size), if on || e.hovered() { c::text() } else { c::dim() });
+        if dot == Some(*k) {
+            ui.painter().circle_filled(q.right_top() + vec2(5., 4.), 3.5, c::accent());
+        }
         if on {
             ui.painter().hline(b.shrink2(vec2(10., 0.)).x_range(), r.max.y - 1., Stroke::new(3., c::accent()));
         }
@@ -890,20 +953,27 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut Ui, v: &mut T, l: &[(T, &str)]) -> boo
 fn score_color(v: f32) -> Color32 {
     if v >= 95. { c::green() } else if v >= 84. { c::amber() } else { c::red() }
 }
-fn form_block(ui: &mut Ui, s: &State, acts: &mut Vec<Act>) {
-    let Some(a) = &s.analysis else {
-        return dim(ui, "Your form shows up here once your scores are analysed.");
+/// Today's form in one card. Returns what the warm-up should train.
+fn form_block(ui: &mut Ui, s: &State, a: &Analysis, f: Option<&form::Form>) {
+    let n = f.map_or(0, |f| f.maps.len());
+    let few = 3 - n.min(2);
+    let (title, text, col) = match f.map_or(Mood::Few, |f| f.mood) {
+        Mood::Few => ("Not enough maps yet", format!("Play {few} more map{} to see your form. Start easy.", if few == 1 { "" } else { "s" }), c::bar()),
+        Mood::Easy => ("Warming up", "Clean so far, but the maps were easy. Try one at your level.".into(), c::blue()),
+        Mood::Cold => ("Still cold", "Below your usual. Do not chase pp yet.".into(), c::blue()),
+        Mood::Close => ("Almost there", "A couple more maps and you are ready.".into(), c::amber()),
+        Mood::Ready => ("In form", "You play at your usual level. Go for it.".into(), c::green()),
+        Mood::Tired => ("Getting tired", "The last three maps were worse than the first three. Take a break.".into(), c::red()),
     };
-    let f = form::check(&s.session.plays, a);
-    let n = f.as_ref().map_or(0, |f| f.maps.len());
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 124.), Sense::hover());
-    let (c, rad) = (r.min + vec2(62., 64.), 50.);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 132.), Sense::hover());
+    ui.painter().rect(r, 12., c::ink().lerp_to_gamma(col, 0.12), Stroke::new(1., c::ink().lerp_to_gamma(col, 0.35)), egui::StrokeKind::Inside);
+    let (c, rad) = (r.min + vec2(68., 68.), 48.);
     let part = std::f32::consts::PI * 1.5 / MAPS as f32;
     for i in 0..MAPS {
         let from = std::f32::consts::PI * 0.75 + part * i as f32 + 0.05;
         let pts: Vec<_> = (0..=10).map(|k| c + Vec2::angled(from + (part - 0.1) * k as f32 / 10.) * rad).collect();
-        let m = f.as_ref().and_then(|f| f.maps.get(i));
-        ui.painter().add(egui::Shape::line(pts, Stroke::new(9., m.map_or(c::raise(), |m| score_color(m.score)))));
+        let m = f.and_then(|f| f.maps.get(i));
+        ui.painter().add(egui::Shape::line(pts, Stroke::new(8., m.map_or(c::hover(), |m| score_color(m.score)))));
         if let Some(m) = m {
             let q = c + Vec2::angled(from + part / 2. - 0.05) * rad;
             let end = if m.end == End::Pass { "" } else { ", not finished" };
@@ -911,162 +981,230 @@ fn form_block(ui: &mut Ui, s: &State, acts: &mut Vec<Act>) {
         }
     }
     let p = ui.painter();
-    p.text(c + vec2(0., -4.), Align2::CENTER_CENTER, f.as_ref().filter(|_| n >= 3).map_or("–".into(), |f| format!("{:.0}", f.score)), num(33.), c::text());
-    p.text(c + vec2(0., 20.), Align2::CENTER_CENTER, "form", FontId::proportional(12.5), c::dim());
-    p.text(c + vec2(0., 46.), Align2::CENTER_CENTER, format!("{n} of {MAPS} maps"), FontId::proportional(12.), c::dim());
+    p.text(c - vec2(0., 3.), Align2::CENTER_CENTER, f.filter(|_| n >= 3).map_or("–".into(), |f| format!("{:.0}", f.score)), num(33.), c::text());
+    p.text(c + vec2(0., 21.), Align2::CENTER_CENTER, "form", FontId::proportional(12.5), c::dim());
+    p.text(c + vec2(0., 45.), Align2::CENTER_CENTER, format!("{n} of {MAPS}"), FontId::proportional(12.), c::dim());
 
-    let (title, text) = match f.as_ref().map_or(Mood::Few, |f| f.mood) {
-        Mood::Few => ("Not enough maps yet".to_owned(), format!("Play {} more to see your form. Start easy.", 3 - n.min(2))),
-        Mood::Easy => ("Warming up".into(), "Clean so far, but the maps were easy. Try one at your level.".into()),
-        Mood::Cold => ("Still cold".into(), "Below your usual. Do not chase pp yet.".into()),
-        Mood::Close => ("Almost there".into(), "A couple more maps and you are ready.".into()),
-        Mood::Ready => ("In form".into(), "You play at your usual level. Go for it.".into()),
-        Mood::Tired => ("Getting tired".into(), "The last three maps were worse than the first three. Take a break.".into()),
-    };
-    let x = r.min.x + 134.;
-    let w = r.max.x - x;
-    let level = f.as_ref().filter(|_| n >= 3).map_or(a.comfort, |f| f.level);
-    ui.painter().text(pos2(x, r.min.y + 4.), Align2::LEFT_TOP, if n >= 3 { "Your level today" } else { "Your usual level" }, FontId::proportional(12.5), c::dim());
-    put(ui.painter(), pos2(x, r.min.y + 36.), Align2::LEFT_CENTER, &format!("{level:.2}★"), num(27.), c::text());
-    if n >= 3 {
-        put(ui.painter(), pos2(x + 92., r.min.y + 39.), Align2::LEFT_CENTER, &format!("usual {:.2}★", f.as_ref().unwrap().usual), num(12.5), c::dim());
-    }
-    ui.painter().text(pos2(x, r.min.y + 57.), Align2::LEFT_TOP, title, bold(15.), c::text());
-    let g = ui.painter().layout(text, FontId::proportional(13.), c::dim(), w);
-    ui.painter().galley(pos2(x, r.min.y + 77.), g, c::dim());
+    let x = r.min.x + 138.;
+    let w = r.max.x - x - 14.;
+    cut(ui, title, bold(18.), if col == c::bar() { c::text() } else { col }, pos2(x, r.min.y + 13.), w);
+    let g = ui.painter().layout(text, FontId::proportional(13.), c::text(), w);
+    ui.painter().galley(pos2(x, r.min.y + 39.), g, c::text());
+    let level = f.filter(|_| n >= 3).map_or(a.comfort, |f| f.level);
+    let y = r.max.y - 24.;
+    let e = put(ui.painter(), pos2(x, y), Align2::LEFT_CENTER, &format!("{level:.2}★"), num(23.), c::text()).max.x;
+    let t = if n >= 3 { format!("your level today, usual {:.2}★", a.comfort) } else { "your usual level".into() };
+    let t = if e + 8. + 190. > r.max.x && n >= 3 { format!("usual {:.2}★", a.comfort) } else { t };
+    put(ui.painter(), pos2(e + 8., y + 2.), Align2::LEFT_CENTER, &t, FontId::proportional(12.5), c::dim());
 
     let Some(f) = f.filter(|_| n >= 3) else { return };
-    ui.add_space(8.);
-    for (name, v) in PARTS.iter().zip(f.parts) {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
-        let (p, y) = (ui.painter(), r.center().y);
-        p.text(pos2(r.min.x, y), Align2::LEFT_CENTER, *name, FontId::proportional(13.5), if v.is_some() { c::text() } else { c::dim() });
-        let b = Rect::from_min_max(pos2(r.min.x + 82., y - 4.), pos2(r.max.x - 40., y + 4.));
-        let k = |v: f32| b.min.x + b.width() * ((v - 40.) / 75.).clamp(0.02, 1.);
-        p.rect_filled(b, 4., c::raise());
+    let _ = s;
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.), Sense::hover());
+    ui.painter().rect_filled(r, 10., c::panel());
+    let w = (r.width() - 12.) / PARTS.len() as f32;
+    for (i, (name, v)) in PARTS.iter().zip(f.parts).enumerate() {
+        let b = Rect::from_min_size(r.min + vec2(6. + w * i as f32, 0.), vec2(w, r.height())).shrink2(vec2(7., 0.));
+        let p = ui.painter();
+        p.text(pos2(b.min.x, b.min.y + 16.), Align2::LEFT_CENTER, *name, FontId::proportional(12.), c::dim());
+        p.text(pos2(b.min.x, b.min.y + 33.), Align2::LEFT_CENTER, v.map_or("–".into(), |v| format!("{v:.0}")), num(17.), v.map_or(c::dim(), score_color));
+        let t = Rect::from_min_max(pos2(b.min.x, b.max.y - 14.), pos2(b.max.x, b.max.y - 9.));
+        let k = |v: f32| t.min.x + t.width() * ((v - 40.) / 75.).clamp(0.03, 1.);
+        p.rect_filled(t, 2.5, c::hover());
         if let Some(v) = v {
-            p.rect_filled(Rect::from_min_max(b.min, pos2(k(v), b.max.y)), 4., score_color(v));
+            p.rect_filled(t.with_max_x(k(v)), 2.5, score_color(v));
         }
-        p.vline(k(100.), b.min.y - 3.0..=b.max.y + 3., Stroke::new(1.5, c::text()));
-        p.text(pos2(r.max.x, y), Align2::RIGHT_CENTER, v.map_or("–".into(), |v| format!("{v:.0}")), num(14.5), if v.is_some() { c::text() } else { c::dim() });
+        p.vline(k(100.), t.min.y - 2.0..=t.max.y + 2., Stroke::new(1.5, c::text()));
     }
-    dim(ui, "The line is your usual level.");
-    ui.add_space(4.);
-    let t = f.focus.map_or("Maps for today".to_owned(), |k| format!("Warm-up pool: {}", type_name(k)));
-    if main_button(ui, &t, true) {
-        acts.push(Act::Today);
+    ui.interact(r, ui.id().with("parts"), Sense::hover()).on_hover_text("100 and the white line: your usual level");
+}
+fn session(ui: &mut Ui, st: &State, menu: bool, images: &mut Images, now: f64, acts: &mut Vec<Act>) {
+    let s = &st.session;
+    let f = st.analysis.as_ref().and_then(|a| form::check(&s.plays, a));
+    above(ui, if menu { FOOT } else { 0. }, |ui| {
+        scroll(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.;
+            match &st.analysis {
+                Some(a) => form_block(ui, st, a, f.as_ref()),
+                None => tip(ui, Sign::Pulse, c::dim(), "Your form shows up here once your scores are analysed."),
+            }
+            let gain = |v: f32| if v > 0. { c::green() } else if v < 0. { c::red() } else { c::text() };
+            let (pg, rg) = (s.pp_gain(), s.rank_gain().map(|r| r as f32));
+            let of = |v: Option<f32>| (v.map_or("–".into(), signed), v.map_or(c::dim(), gain));
+            let ((pp, pc), (rank, rc)) = (of(pg), of(rg));
+            tiles(ui, &[("Total pp", pp, pc), ("Rank", rank, rc), ("Passed", format!("{} / {}", s.passes().count(), s.plays.len()), c::text()), ("Time", clock((now - s.start) as f32), c::text())]);
+            s.tips(now).iter().for_each(|t| tip(ui, Sign::Clock, c::amber(), t));
+            if s.plays.is_empty() {
+                return;
+            }
+            title(ui, "Plays", &if s.plays.len() > 1 { format!("{} this session", s.plays.len()) } else { String::new() });
+            s.plays.iter().enumerate().rev().take(20).for_each(|(n, p)| play(ui, st, n, p, menu, images, acts));
+        });
+    });
+    if menu {
+        let t = f.as_ref().and_then(|f| f.focus).map_or("Warm-up".to_owned(), |k| format!("Warm-up: {}", type_name(k)));
+        match foot(ui, &[but(Sign::Play, &t).main().on(st.analysis.is_some()).hint("A pool of maps for today"), but(Sign::Refresh, "Start over").on(!s.plays.is_empty()).hint("Clear this session")]) {
+            Some(0) => acts.push(Act::Today),
+            Some(_) => acts.push(Act::ResetSession),
+            None => {}
+        }
     }
 }
-fn session(ui: &mut Ui, st: &State, now: f64, acts: &mut Vec<Act>) {
-    let s = &st.session;
-    form_block(ui, st, acts);
-    let tips = s.tips(now);
-    if !tips.is_empty() {
-        ui.add_space(6.);
-        tips.iter().for_each(|t| note(ui, None, t));
-    }
-    let (pg, rg) = (s.pp_gain(), s.rank_gain());
-    head(ui, "This session");
-    ui.add_space(4.);
-    triple(ui, &[("Total pp", pg.map_or("–".into(), signed)), ("Rank", rg.map_or("–".into(), |r| signed(r as f32))), ("Passed", format!("{} / {}", s.passes().count(), s.plays.len())), ("Time", clock((now - s.start) as f32))]);
-    if s.plays.is_empty() {
+/// One play of the session.
+fn play(ui: &mut Ui, st: &State, n: usize, p: &Attempt, menu: bool, images: &mut Images, acts: &mut Vec<Act>) {
+    const PIC: f32 = 96.;
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.), Sense::hover());
+    if !ui.is_rect_visible(r) {
         return;
     }
-    head(ui, "Plays");
-    let form = st.analysis.as_ref();
-    for p in s.plays.iter().rev().take(10) {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.), Sense::hover());
-        let v = form.and_then(|a| form::check(std::slice::from_ref(p), a)).map(|f| f.score);
-        ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(0., 6.), vec2(3., 26.)), 1.5, v.map_or(c::line(), score_color));
-        let right = r.max.x;
-        ui.painter().text(pos2(right, r.min.y + 3.), Align2::RIGHT_TOP, format!("{:.0} pp", p.pp), num(15.), c::text());
-        ui.painter().text(pos2(right, r.min.y + 21.), Align2::RIGHT_TOP, format!("{:.2}%", p.acc), num(12.5), c::dim());
-        let w = r.width() - 90.;
-        cut(ui, &p.title, bold(13.5), c::text(), r.min + vec2(11., 3.), w);
-        let end = match p.end {
-            End::Pass => "passed",
-            End::Fail => "failed",
-            End::Retry => "restarted",
-            End::Quit => "left",
-        };
-        let used = cut(ui, &format!("{:.2}★", p.stars), num(12.5), star(p.stars), r.min + vec2(11., 21.), w);
-        cut(ui, &format!("{end}   [{}]", p.version), FontId::proportional(12.5), c::dim(), r.min + vec2(19. + used, 20.), w - used - 8.);
+    let can = menu && p.id > 0 && p.set > 0;
+    let e = ui.interact(r, ui.id().with(("play", n)), if can { Sense::click() } else { Sense::hover() });
+    ui.painter().rect_filled(r, 10., if can && e.hovered() { c::hover() } else { c::panel() });
+    let key = if p.set > 0 { format!("card{}", p.set) } else { p.path.clone() };
+    if let Some(t) = images.get(&key, || Job::card(p.set, Some(p.path.clone().into()))) {
+        images::fade(ui, &t, Rect::from_min_size(r.min, vec2(PIC, r.height())), 10, 40.);
     }
-    ui.add_space(8.);
-    if ui.button("Start over").on_hover_text("Clear this session").clicked() {
-        acts.push(Act::ResetSession);
+    star_pill(ui.painter(), pos2(r.min.x + 7., r.max.y - 26.), p.stars, false);
+    let (x, right) = (r.min.x + PIC + 3., r.max.x - 12.);
+    let v = st.analysis.as_ref().and_then(|a| form::check(std::slice::from_ref(p), a)).map(|f| f.score);
+    let a = ui.painter().text(pos2(right, r.min.y + 17.), Align2::RIGHT_CENTER, format!("{:.2}%", p.acc), num(15.), v.map_or(c::text(), score_color)).min.x;
+    let b = ui.painter().text(pos2(right, r.max.y - 16.), Align2::RIGHT_CENTER, format!("{:.0} pp", p.pp), num(13.), c::dim()).min.x;
+    cut(ui, &p.title, bold(14.), c::text(), pos2(x, r.min.y + 7.), a - x - 10.);
+    let (t, col) = match p.end {
+        End::Pass => ("Passed", c::green()),
+        End::Fail => ("Failed", c::red()),
+        End::Retry => ("Restarted", c::dim()),
+        End::Quit => ("Left", c::dim()),
+    };
+    let w = chip(ui, t, col, pos2(x, r.max.y - 25.));
+    cut(ui, &format!("[{}]", p.version), FontId::proportional(12.5), c::dim(), pos2(x + w + 7., r.max.y - 24.5), b - x - w - 17.);
+    if can && e.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open this map in osu!").clicked() {
+        acts.push(Act::Click(p.set, p.id, format!("{} [{}]", p.title, p.version), None));
     }
 }
 
-fn last(ui: &mut Ui, s: &State, menu: bool, hot: &str, acts: &mut Vec<Act>) {
-    use crate::judge::Res;
+/// "Title [Version] +HD" in parts.
+fn parts_of(t: &str) -> (&str, &str, &str) {
+    let (t, mods) = match t.rsplit_once("] +") {
+        Some((a, m)) => (a, m),
+        None => (t.strip_suffix(']').unwrap_or(t), ""),
+    };
+    let (title, version) = t.split_once(" [").unwrap_or((t, ""));
+    (title, version, mods)
+}
+fn last(ui: &mut Ui, s: &State, menu: bool, hot: &str, images: &mut Images, acts: &mut Vec<Act>) {
     let Some(l) = &s.last else {
-        return dim(ui, "Finish a map, and its mistakes will show up here.");
+        return nothing(ui, Sign::Disc, "No plays yet", "Finish a map, and its mistakes will show up here.");
     };
-    let w = ui.available_width() - 4.;
-    let at = ui.cursor().min;
-    cut(ui, &l.title, bold(16.), c::text(), at, w);
-    ui.add_space(26.);
-    triple(ui, &[("Accuracy", format!("{:.2}%", l.acc)), ("UR", format!("{:.0}", l.ur)), ("Average hit", format!("{:+.0} ms", l.mean.round() + 0.))]);
-    ui.add_space(4.);
-    let (r, _) = ui.allocate_exact_size(vec2(w, 26.), Sense::hover());
-    ui.painter().rect_filled(r, 5., c::raise());
-    for (k, res) in &l.strip {
-        let (h, c) = match res {
-            Res::Miss => (26., c::red()),
-            Res::Break => (18., c::violet()),
-            Res::R50 => (11., c::amber()),
-            _ => (7., c::green()),
-        };
-        ui.painter().vline(r.min.x + 3. + (w - 6.) * k, r.max.y - h..=r.max.y, Stroke::new(if h > 12. { 2. } else { 1. }, c));
-    }
-    ui.add_space(6.);
-    ui.label(RichText::new(&l.advice).font(bold(14.)));
-    ui.add_space(4.);
-    let foot = 36.;
-    let h = (ui.available_height() - foot).max(40.);
-    list(ui, ScrollArea::vertical().auto_shrink(false).max_height(h), |ui| {
-        ui.spacing_mut().item_spacing.y = 4.;
-        for (t, sec, miss, why) in &l.list {
-            let (r, e) = ui.allocate_exact_size(vec2(ui.available_width() - 8., 38.), Sense::click());
-            let e = e.on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect_filled(r, 6., if menu && e.hovered() { c::hover() } else { c::raise() });
-            let c = if *miss { c::red() } else { c::violet() };
-            ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(0., 6.), vec2(3., 26.)), 1.5, c);
-            ui.painter().text(pos2(r.min.x + 12., r.center().y), Align2::LEFT_CENTER, clock(*sec), num(15.), c::text());
-            cut(ui, if *miss { "miss" } else { "slider break" }, bold(13.), c, r.min + vec2(58., 3.), r.width() - 66.);
-            cut(ui, if l.replay.is_some() { why } else { "osu! has not saved a replay, the cause is unknown" }, FontId::proportional(12.5), c::dim(), r.min + vec2(58., 19.), r.width() - if menu { 148. } else { 66. });
-            let mut busy = false;
-            if menu {
-                let b = Rect::from_min_size(pos2(r.max.x - 84., r.min.y + 7.), vec2(76., 24.));
-                let q = ui.interact(b, ui.id().with(("practice", t.to_bits())), Sense::click()).on_hover_text("This part as a short looped map at 75, 90 and 100% speed");
-                ui.painter().rect_filled(b, 6., if q.hovered() { c::accent() } else { c::line() });
-                ui.painter().text(b.center(), Align2::CENTER_CENTER, "Practice", bold(12.5), if q.hovered() { c::on_accent() } else { c::text() });
-                if q.clicked() {
-                    acts.push(Act::Practice(l.map.display().to_string(), Some(*t)));
-                    busy = true;
-                }
+    let file = l.replay.as_ref();
+    above(ui, if menu && file.is_some() { FOOT } else { 0. }, |ui| {
+        scroll(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.;
+            let p = s.session.plays.iter().rev().find(|p| p.md5 == l.md5);
+            let (name, version, mods) = parts_of(&l.title);
+            cover(ui, &Cover { set: p.map_or(0, |p| p.set), path: l.map.clone(), title: name, version, stars: p.map_or(0., |p| p.stars), mods, bad: l.failed, right: Some((format!("{:.2}%", l.acc), "accuracy")) }, images);
+            let breaks = l.list.iter().filter(|x| !x.2).count();
+            let bad = |n: usize| if n > 0 { c::red() } else { c::green() };
+            tiles(ui, &[("UR", format!("{:.0}", l.ur), c::text()), ("Average hit", format!("{:+.0} ms", l.mean.round() + 0.), if l.mean.abs() >= 5. { c::amber() } else { c::text() }), ("Misses", l.misses.to_string(), bad(l.misses as usize)), ("Slider breaks", if file.is_some() { breaks.to_string() } else { "–".into() }, if file.is_some() { bad(breaks) } else { c::dim() })]);
+            strip(ui, l, menu, acts);
+            tip(ui, if l.list.is_empty() && !l.failed { Sign::Check } else { Sign::Target }, if l.failed { c::red() } else if l.list.is_empty() { c::green() } else { c::accent() }, &l.advice);
+            if file.is_none() {
+                tip(ui, Sign::Disc, c::dim(), if l.failed { "To keep the replay, press F2 on the fail screen." } else { "No replay yet, so only live data." });
             }
-            if !busy && l.replay.is_some() && e.on_hover_text("Open this moment in the replay viewer").clicked() {
-                acts.extend(watch(l, Some(*t)));
+            if l.list.is_empty() {
+                return;
             }
-        }
+            title(ui, "Mistakes", &if file.is_none() { String::new() } else if menu { "Click one to watch it".to_owned() } else { format!("{hot}, then click one to watch it") });
+            l.list.iter().for_each(|x| mistake(ui, l, x, menu, acts));
+        });
     });
-    let Some(file) = &l.replay else {
-        return dim(ui, if l.failed { "To keep the replay, press F2 on the fail screen" } else { "No replay yet, so only live data" });
-    };
-    if menu {
-        ui.horizontal(|ui| {
-            if main_button(ui, "Watch replay", true) {
-                acts.extend(watch(l, None));
-            }
-            if ui.add(egui::Button::new(RichText::new("Send to friend").font(bold(14.))).min_size(vec2(0., 30.))).clicked() {
+    if let (true, Some(file)) = (menu, file) {
+        match foot(ui, &[but(Sign::Play, "Watch replay").main(), but(Sign::Send, "Send to friend")]) {
+            Some(0) => acts.extend(watch(l, None)),
+            Some(_) => {
                 let player = crate::osr::peek(file.clone()).map(|h| h.player).unwrap_or_default();
                 acts.push(Act::Send(crate::send::Item { file: file.clone(), title: l.title.clone(), player, acc: l.acc, miss: l.misses }));
             }
-        });
-    } else {
-        dim(ui, format!("{hot}, then click a mistake to watch it"));
+            None => {}
+        }
+    }
+}
+/// A page without contents.
+fn nothing(ui: &mut Ui, s: Sign, name: &str, text: &str) {
+    let r = ui.available_rect_before_wrap();
+    let c = pos2(r.center().x, r.min.y + (r.height() * 0.4).clamp(50., 150.));
+    ui.painter().circle_filled(c, 30., c::raise());
+    sign(ui.painter(), c, s, c::dim(), 1.35);
+    ui.painter().text(c + vec2(0., 48.), Align2::CENTER_CENTER, name, bold(16.), c::text());
+    let g = ui.painter().layout(text.to_owned(), FontId::proportional(13.5), c::dim(), r.width() - 30.);
+    ui.painter().galley(pos2(c.x - g.size().x / 2., c.y + 62.), g, c::dim());
+}
+/// The whole play on one line. A click on a mistake shows it in the replay.
+fn strip(ui: &mut Ui, l: &crate::review::Last, menu: bool, acts: &mut Vec<Act>) {
+    use crate::judge::Res;
+    let live = menu && l.replay.is_some();
+    let (r, e) = ui.allocate_exact_size(vec2(ui.available_width(), 58.), if live { Sense::click() } else { Sense::hover() });
+    ui.painter().rect_filled(r, 10., c::panel());
+    let (a, b, low) = (r.min.x + 12., r.max.x - 12., r.max.y - 10.);
+    for i in 1..4 {
+        ui.painter().vline(a + (b - a) * i as f32 / 4., r.min.y + 8.0..=low, Stroke::new(1., c::raise()));
+    }
+    ui.painter().hline(a..=b, low, Stroke::new(1., c::line()));
+    let at = |k: f32| a + (b - a) * k;
+    // The same order as in the list.
+    let bad: Vec<(f32, &(f64, f32, bool, String))> = l.strip.iter().filter(|x| matches!(x.1, Res::Miss | Res::Break)).map(|x| at(x.0)).zip(&l.list).collect();
+    let near = e.hover_pos().and_then(|q| bad.iter().filter(|x| (x.0 - q.x).abs() < 9.).min_by(|x, y| (x.0 - q.x).abs().total_cmp(&(y.0 - q.x).abs())));
+    for (k, res) in &l.strip {
+        let (h, w, c) = match res {
+            Res::Miss => (34., 2.5, c::red()),
+            Res::Break => (26., 2.5, c::violet()),
+            Res::R50 => (15., 1.5, c::amber()),
+            _ => (8., 1.5, c::green().gamma_multiply(0.75)),
+        };
+        let x = at(*k);
+        let on = near.is_some_and(|n| n.0 == x && w > 2.);
+        ui.painter().vline(x, low - h..=low, Stroke::new(if on { w + 1.5 } else { w }, c));
+        if w > 2. {
+            ui.painter().circle_filled(pos2(x, low - h), if on { 5.5 } else { 3.5 }, c);
+        }
+    }
+    if let Some((_, (t, sec, miss, why))) = near {
+        let text = format!("{} {}{}", clock(*sec), if *miss { "miss" } else { "slider break" }, if why.is_empty() { String::new() } else { format!(": {why}") });
+        if (if live { e.on_hover_cursor(egui::CursorIcon::PointingHand) } else { e }).on_hover_text(text).clicked() {
+            acts.extend(watch(l, Some(*t)));
+        }
+    }
+}
+fn mistake(ui: &mut Ui, l: &crate::review::Last, (t, sec, miss, why): &(f64, f32, bool, String), menu: bool, acts: &mut Vec<Act>) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::hover());
+    if !ui.is_rect_visible(r) {
+        return;
+    }
+    let live = menu && l.replay.is_some();
+    let e = ui.interact(r, ui.id().with(("mistake", t.to_bits())), if live { Sense::click() } else { Sense::hover() });
+    let hot = menu && e.contains_pointer();
+    ui.painter().rect_filled(r, 10., if hot { c::hover() } else { c::panel() });
+    let col = if *miss { c::red() } else { c::violet() };
+    let b = Rect::from_min_size(r.min + vec2(8., 9.), vec2(54., 28.));
+    ui.painter().rect_filled(b, 8., col.gamma_multiply(0.18));
+    ui.painter().text(b.center(), Align2::CENTER_CENTER, clock(*sec), num(15.), col);
+    let (x, mut right) = (b.max.x + 11., r.max.x - 10.);
+    if menu {
+        let b = Rect::from_min_size(pos2(r.max.x - 94., r.min.y + 9.), vec2(86., 28.));
+        let q = ui.interact(b, ui.id().with(("practice", t.to_bits())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let on = q.hovered();
+        ui.painter().rect_filled(b, 8., if on { c::accent() } else if hot { c::line() } else { c::raise() });
+        let col = if on { c::on_accent() } else { c::text() };
+        sign(ui.painter(), b.left_center() + vec2(15., 0.), Sign::Loop, if on { col } else { c::dim() }, 0.56);
+        ui.painter().text(b.left_center() + vec2(26., 0.), Align2::LEFT_CENTER, "Practice", bold(12.5), col);
+        if q.on_hover_text("This part as a short looped map at 75, 90 and 100% speed").clicked() {
+            return acts.push(Act::Practice(l.map.display().to_string(), Some(*t)));
+        }
+        right = b.min.x - 8.;
+    }
+    cut(ui, if *miss { "Miss" } else { "Slider break" }, bold(13.5), c::text(), pos2(x, r.min.y + 5.), right - x);
+    cut(ui, if l.replay.is_some() { why } else { "Cause unknown: osu! has not saved a replay" }, FontId::proportional(12.5), c::dim(), pos2(x, r.min.y + 23.), right - x);
+    if live && e.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        acts.extend(watch(l, Some(*t)));
     }
 }
 fn watch(l: &crate::review::Last, at: Option<f64>) -> Option<Act> {
@@ -1077,28 +1215,36 @@ fn watch(l: &crate::review::Last, at: Option<f64>) -> Option<Act> {
 fn map(ui: &mut Ui, s: &State, menu: bool, images: &mut Images, acts: &mut Vec<Act>) {
     let t = &s.tick;
     if t.title.is_empty() {
-        return dim(ui, if s.game { "Select a map in osu!" } else { "Connecting to osu!…" });
+        return if s.game { nothing(ui, Sign::Disc, "No map", "Select a map in osu!") } else { nothing(ui, Sign::Disc, "Connecting to osu!…", "Start the game, and the HUD finds it.") };
     }
-    let key = if t.set > 0 { format!("card{}", t.set) } else { t.path.clone() };
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 88.), Sense::hover());
-    ui.painter().rect_filled(r, 9., c::raise());
-    if let Some(p) = images.get(&key, || Job::card(t.set, Some(t.path.clone().into()))) {
-        images::paint(ui, &p, r, 9., Color32::from_gray(140));
+    let can = menu && !t.live;
+    above(ui, if can { FOOT } else { 0. }, |ui| {
+        scroll(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.;
+            about_map(ui, s, images);
+        });
+    });
+    if can {
+        match foot(ui, &[but(Sign::Play, "Autoplay").main().hint("Watch autoplay in the launcher"), but(Sign::Tune, "Trainer").hint("Change speed, AR, OD, CS and HP"), but(Sign::Loop, "Practice").hint("The hardest 10 seconds as a looped map at 75, 90 and 100% speed")]) {
+            Some(0) => acts.push(Act::Launcher(vec!["--auto".into(), t.path.clone()])),
+            Some(1) => acts.push(Act::Launcher(vec!["--trainer".into(), t.path.clone()])),
+            Some(_) => acts.push(Act::Practice(t.path.clone(), None)),
+            None => {}
+        }
     }
-    star_pill(ui.painter(), r.min + vec2(11., 11.), t.stars, false);
-    cut(ui, &t.title, bold(16.5), Color32::WHITE, r.min + vec2(11., 37.), r.width() - 22.);
-    cut(ui, &format!("[{}]", t.version), FontId::proportional(14.), Color32::from_gray(225), r.min + vec2(11., 60.), r.width() - 22.);
-    ui.add_space(3.);
+}
+fn about_map(ui: &mut Ui, s: &State, images: &mut Images) {
+    let t = &s.tick;
+    cover(ui, &Cover { set: t.set, path: t.path.clone().into(), title: &t.title, version: &t.version, stars: t.stars, mods: "", bad: false, right: None }, images);
     if !s.what.tags.is_empty() {
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 21.), Sense::hover());
         crate::maps::labels(ui, &s.what.tags, &|_| false, r.min, r.width());
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.), Sense::hover());
         cut(ui, &s.what.inside, FontId::proportional(13.), c::dim(), r.min, r.width());
     }
-    ui.add_space(3.);
-    triple(ui, &["95%", "97%", "99%", "SS"].iter().zip(t.pp_at).map(|(k, v)| (*k, format!("{v:.0}"))).collect::<Vec<_>>());
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
-    crate::maps::numbers(ui, &[("", format!("{:.0}", t.bpm), "BPM"), ("", clock(t.length), ""), ("AR", format!("{:.1}", t.ar), ""), ("OD", format!("{:.1}", t.od), ""), ("CS", format!("{:.1}", t.cs), "")], r.min + vec2(0., 15.), r.width());
+    tiles(ui, &["95%", "97%", "99%", "SS"].iter().zip(t.pp_at).map(|(k, v)| (*k, if v > 0. { format!("{v:.0}") } else { "–".into() }, c::text())).collect::<Vec<_>>());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
+    crate::maps::numbers(ui, &[("", format!("{:.0}", t.bpm), "BPM"), ("", clock(t.length), ""), ("AR", format!("{:.1}", t.ar), ""), ("OD", format!("{:.1}", t.od), ""), ("CS", format!("{:.1}", t.cs), "")], r.min + vec2(3., 18.), r.width() - 6.);
     if let Some(a) = &s.analysis {
         let d = t.stars - a.comfort;
         let v = if d > 0.6 {
@@ -1115,71 +1261,67 @@ fn map(ui: &mut Ui, s: &State, menu: bool, images: &mut Images, acts: &mut Vec<A
         let part = |l: &[Skill]| l.iter().copied().filter(|k| s.what.tags.iter().any(|t| t.skill == Some(*k))).map(type_name).collect::<Vec<_>>().join(" and ");
         let (weak, strong) = (part(&a.weak), part(&a.strong));
         let v = if !weak.is_empty() { format!("{v} It trains your weak spot: {weak}.") } else if !strong.is_empty() { format!("{v} It suits you: {strong}.") } else { v };
-        note(ui, None, &v);
-    }
-    if menu && !t.live {
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Watch autoplay").clicked() {
-                acts.push(Act::Launcher(vec!["--auto".into(), t.path.clone()]));
-            }
-            if ui.button("Trainer").on_hover_text("Change speed, AR, OD, CS and HP").clicked() {
-                acts.push(Act::Launcher(vec!["--trainer".into(), t.path.clone()]));
-            }
-            if ui.button("Practice").on_hover_text("The hardest 10 seconds as a looped map at 75, 90 and 100% speed").clicked() {
-                acts.push(Act::Practice(t.path.clone(), None));
-            }
-        });
+        let col = if d > 0.6 { c::red() } else if d > 0.15 { c::amber() } else if d > -0.4 { c::green() } else { c::blue() };
+        tip(ui, Sign::Target, col, &v);
     }
 }
 
-fn look(ui: &mut Ui, op: &mut f32, scale: &mut f32, pop: &mut bool, cnt: &mut Counter, pins: &mut [(&str, bool, Pin)], hot: &str, acts: &mut Vec<Act>) {
-    ui.label(RichText::new("Presets").font(bold(15.)));
-    ui.horizontal(|ui| {
-        for (p, t, h) in [(Preset::Play, "Play", "Only the pp counter during a map"), (Preset::Train, "Training", "Maps and session stay in song select"), (Preset::Stream, "Stream", "pp and current map are always visible"), (Preset::Reset, "Reset all", "Default places and settings of all panels")] {
-            if ui.button(t).on_hover_text(h).clicked() {
-                acts.push(Act::Look(p));
-            }
+/// The Customize panel.
+fn look(ui: &mut Ui, op: &mut f32, scale: &mut f32, cnt: &mut Counter, pins: &mut [(&str, bool, Pin)], hot: &str, acts: &mut Vec<Act>) {
+    ui.spacing_mut().item_spacing.y = 7.;
+    group(ui, "Presets", "", |ui| {
+        const L: [(Preset, Sign, &str, &str); 4] = [(Preset::Play, Sign::Gauge, "Play", "Only the pp counter during a map"), (Preset::Train, Sign::Target, "Training", "Maps and session stay in song select"), (Preset::Stream, Sign::Eye, "Stream", "pp and current map are always visible"), (Preset::Reset, Sign::Refresh, "Reset all", "Default places and settings of all panels")];
+        if let Some(i) = foot(ui, &L.map(|x| but(x.1, x.2).hint(x.3))) {
+            acts.push(Act::Look(L[i].0));
         }
     });
-    ui.add_space(8.);
-    ui.label(RichText::new("When to show each panel").font(bold(15.)));
-    ui.add_space(4.);
-    let was = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 31.);
-    for (name, open, pin) in pins {
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(104., 31.), Sense::hover());
-            cut(ui, name, FontId::proportional(14.), if *open { c::text() } else { c::dim() }, pos2(r.min.x, r.center().y - 9.), 104.);
-            // A pinned panel must be open, or there is nothing to show.
-            ui.push_id(*name, |ui| {
-                if seg(ui, pin, &PINS) && *pin != Pin::Off {
-                    *open = true;
-                }
+    group(ui, "When to show", "What stays on top of the game", |ui| {
+        ui.spacing_mut().interact_size.y = 31.;
+        ui.spacing_mut().button_padding.x = 9.;
+        for (name, open, pin) in pins {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(84., 35.), Sense::hover());
+                cut(ui, name, FontId::proportional(14.), if *open { c::text() } else { c::dim() }, pos2(r.min.x, r.center().y - 9.), 86.);
+                // A pinned panel must be open, or there is nothing to show.
+                ui.push_id(*name, |ui| {
+                    if seg(ui, pin, &PINS) && *pin != Pin::Off {
+                        *open = true;
+                    }
+                });
             });
-        });
-    }
-    ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(200., 31.), Sense::hover());
-        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Mistakes after each map", FontId::proportional(14.), c::text());
-        seg(ui, pop, &[(true, "Show"), (false, "Hide")]);
+        }
     });
-    ui.spacing_mut().interact_size.y = was;
-    ui.add_space(10.);
-    ui.label(RichText::new("pp counter").font(bold(15.)));
-    counter(ui, cnt);
-    ui.add_space(10.);
-    ui.label(RichText::new("Background opacity").font(bold(15.)));
-    seg(ui, op, &[(0., "0%"), (0.25, "25%"), (0.5, "50%"), (0.75, "75%"), (1., "100%")]);
-    ui.add_space(6.);
-    ui.label(RichText::new("Size of everything").font(bold(15.)));
-    seg(ui, scale, &[(0.85, "85%"), (1., "100%"), (1.25, "125%"), (1.5, "150%")]);
-    dim(ui, "Aa on a panel changes only that panel.");
-    ui.add_space(6.);
-    ui.label(RichText::new("Theme").font(bold(15.)));
-    picker(ui);
-    ui.add_space(8.);
-    dim(ui, format!("{hot} opens and closes the overlay. Alt while dragging: no snapping."));
-    ui.add_space(4.);
-    if ui.button("Open launcher").clicked() {
-        acts.push(Act::Launcher(vec![]));
-    }
+    group(ui, "pp counter", "", |ui| counter(ui, cnt));
+    group(ui, "Look", "", |ui| {
+        line(ui, "Opacity", 80., op, &[(0., "0%"), (0.25, "25%"), (0.5, "50%"), (0.75, "75%"), (1., "100%")]);
+        line(ui, "Size", 80., scale, &[(0.85, "85%"), (1., "100%"), (1.25, "125%"), (1.5, "150%")]);
+        ui.add_space(3.);
+        picker(ui);
+        dim(ui, "Aa on a panel changes only that panel.");
+    });
+    group(ui, "HUD", "", |ui| {
+        dim(ui, format!("{hot} opens and closes the overlay. Alt while dragging: no snapping."));
+        ui.add_space(3.);
+        // A second click, so that it does not happen by accident.
+        let id = ui.id().with("quit");
+        let now = ui.input(|i| i.time);
+        let sure = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|t| now - t < 4.);
+        if foot(ui, &[but(Sign::Power, if sure { "Click again to stop" } else { "Stop HUD" }).hint("The overlay closes. Start it again from the launcher.")]).is_some() {
+            if sure {
+                acts.push(Act::Quit);
+            }
+            ui.data_mut(|d| d.insert_temp(id, now));
+        }
+        if sure {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
+    });
+}
+
+#[cfg(test)]
+#[test]
+fn names_of_plays() {
+    assert_eq!(parts_of("Low Orbit [Another]"), ("Low Orbit", "Another", ""));
+    assert_eq!(parts_of("A [TV Size] [Kaito's [HD] Extra] +HDDT"), ("A", "TV Size] [Kaito's [HD] Extra", "HDDT"));
+    assert_eq!(parts_of("No version"), ("No version", "", ""));
 }

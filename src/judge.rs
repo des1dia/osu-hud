@@ -920,6 +920,17 @@ mod tests {
     fn res(j: &Judged) -> Vec<Res> {
         j.marks.iter().map(|m| m.res).collect()
     }
+    /// Notes that nobody pressed count as misses in the statistics too.
+    #[test]
+    fn idle_misses() {
+        let m = map(&(0..8).map(|i| format!("{},100,{},1,0\n", 60 + i * 50, 1000 + i * 400)).collect::<String>());
+        let at = |t: i64| pos2(60. + ((t - 800) / 400).clamp(0, 7) as f32 * 50., 100.);
+        let keys: Vec<_> = [0, 1, 2, 3, 4, 7].map(|i| (1000 + i * 400, 1040 + i * 400, 5)).to_vec();
+        let j = judge(&m, &play(at, &keys, 4300), 20260000);
+        assert_eq!(res(&j).iter().filter(|r| **r == Res::Miss).count(), 2);
+        let s = crate::review::stat(&m, &j);
+        assert_eq!((s.all.n, s.all.miss, s.part.map(|p| p.miss)), (8, 2, [0, 0, 1, 1]), "{s:?}");
+    }
     #[test]
     fn circles() {
         let m = map(C3);

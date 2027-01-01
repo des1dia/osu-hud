@@ -37,6 +37,10 @@ pub struct Pools {
     pub waiting: bool,
 }
 const FILE: &str = "pools.json";
+/// The pool that the HUD makes new every day.
+pub const TODAY: &str = "HUD Today";
+/// The longest name of a pool.
+pub const NAME: usize = 60;
 impl Pools {
     pub fn load() -> Self {
         config::load(FILE)
@@ -68,6 +72,23 @@ impl Pools {
     pub fn create(&mut self) {
         let name = (1..).map(|i| format!("HUD Pool {i}")).find(|n| self.list.iter().all(|p| p.name != *n)).unwrap();
         self.add(&name, vec![], false);
+    }
+    /// Gives the chosen pool another name. Returns the old and the new one.
+    pub fn rename(&mut self, name: &str) -> Result<Option<(String, String)>, String> {
+        let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(NAME).collect();
+        let name = name.trim().to_owned();
+        let Some(was) = self.current().map(|p| p.name.clone()) else { return Ok(None) };
+        if name.is_empty() || name == was {
+            return Ok(None);
+        }
+        if name.to_lowercase().starts_with(&TODAY.to_lowercase()) {
+            return Err(format!("\"{TODAY}\" is replaced every day. Take another name."));
+        }
+        if self.list.iter().enumerate().any(|(i, p)| i != self.now && p.name.to_lowercase() == name.to_lowercase()) {
+            return Err(format!("There is already a pool \"{name}\""));
+        }
+        self.list[self.now].name.clone_from(&name);
+        Ok(Some((was, name)))
     }
     pub fn delete(&mut self) {
         if self.now < self.list.len() {
@@ -113,6 +134,21 @@ pub fn keys(hub: &crate::engine::Hub) {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn names_stay_different() {
+    let mut p = Pools::default();
+    assert_eq!(p.rename("x"), Ok(None));
+    p.create();
+    p.create();
+    assert_eq!(p.rename("  Evening \n aim "), Ok(Some(("HUD Pool 2".into(), "Evening aim".into()))));
+    assert_eq!(p.rename("Evening aim"), Ok(None));
+    assert_eq!(p.rename("evening AIM").map(|n| n.unwrap().1), Ok("evening AIM".into()));
+    assert!(p.rename("hud pool 1").is_err() && p.rename("HUD today").is_err() && p.rename(" ") == Ok(None));
+    assert_eq!(p.rename(&"я".repeat(200)).unwrap().unwrap().1.chars().count(), NAME);
+    p.create();
+    assert_eq!(p.current().unwrap().name, "HUD Pool 2");
+}
 #[cfg(test)]
 #[test]
 fn steps() {

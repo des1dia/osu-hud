@@ -18,7 +18,7 @@ START
           one launcher: Trainer and Watch autoplay from the overlay open in it.
           Click the icon to open it, right click to close it. Settings, "Close button".
           "Close everything" also ends the overlay and the small process of "Start with osu!".
-  Exit:   the HUD closes a few seconds after osu!. The red "Stop HUD" button does it at once.
+  Exit:   the HUD closes a few seconds after osu!. "Stop HUD" at the end of Customize does it at once.
           Settings, "When osu! closes": open the launcher again or close everything.
 
 
@@ -27,22 +27,26 @@ OVERLAY PANELS
     Aa    text size and background of this panel. Ctrl + mouse wheel over a panel also works.
           On the pp counter: what to show during a map and before it. Its text grows with the panel
     pin   when to show it: Overlay only, Hide in play, Always
-  Panels (button at the bottom): presets, visibility, pp counter, background, size, theme.
+  Buttons at the bottom: windows (Maps, Current map), widgets (pp counter, Player, Session),
+  Customize, Launcher and Close.
+  Customize: presets, when to show each panel, pp counter, background, size, theme, Stop HUD.
   Hold Alt while dragging a panel to turn off snapping.
   Lists scroll with the wheel, the bar on the right, arrows, PageUp and PageDown. Or hold the left
   button and drag, like on a phone.
 
   Player       strong and weak skills, lost pp, plays worth a retry
+               Progress: skills by week and check maps
+  Session      your form today, after 3 maps, and all plays. Click one to open its map
+               Multiplayer matches count too. No health left at the end is a fail
   Maps         For you: a list for one goal. Start opens the first map. "Filters" is below
                Search: your maps first, then the website
                Nostalgia: random maps you have not played for months or years
                Pools: Ctrl + PageDown and Ctrl + PageUp in song select switch maps
-  Session      Session: your form today, after 6 maps
-               Multiplayer matches count too. No health left at the end is a fail
+               The pencil renames a pool. Its osu! collection gets the new name too
+  Current map  Map: what the map trains, pp for 95-100%, Autoplay, Trainer, Practice
                Last play: accuracy, UR and mistakes right after a map. "Send to friend"
+               A dot on the tab means a new play. Nothing opens by itself
                After a fail, press F2 on the fail screen: osu! saves the replay, the HUD finds it
-               Progress: skills by week and check maps
-  Current map  what the map trains, pp for 95-100%, Watch autoplay, Trainer, Practice
 
   Filters (Maps, "For you" and "Search"):
     Skills    one or more. Maps that train all of them come first. Nothing: the HUD chooses
@@ -82,11 +86,13 @@ LAUNCHER
 
 
 REPLAYS FOR FRIENDS
-  Send:     overlay, Session, "Last play", "Send to friend". Or launcher, Replays, "Send".
+  Send:     overlay, Current map, "Last play", "Send to friend". Or launcher, Replays, "Send".
   Receive:  the message in the osu! chat has a code: #osu-hud/... The launcher shows a window, and
             the chat on the Friends page shows "Download", then "Watch". You need the same map.
   Both need sign-in with chat. Those who do not have the HUD only see the text.
   "Copy file" is for Discord and others: paste it with Ctrl + V.
+  Only osu! replays go through. Your HUD checks the whole file before it is sent, and the HUD of your
+  friend checks it again before it is saved. Any other file gives an error.
   The HUD sends at most 5 replays a minute: the chat rules of osu! forbid flooding.
   The code works for 14 days while the HUD of the sender runs, the tray is enough. If it is off, the
   other HUD waits and tries again. Settings, "Shared now", "Stop sharing" takes everything back.
@@ -96,7 +102,8 @@ REPLAYS FOR FRIENDS
 
 
 NOSTALGIA
-  Launcher: Maps, "Nostalgia". Overlay: Maps, "Nostalgia". "Shuffle" picks other maps.
+  Launcher: Maps, "Nostalgia". Overlay: Maps, "Nostalgia".
+  "Shuffle" or "Other maps" picks a new list.
   osu! itself writes down when you last played every installed map, and the HUD reads that date.
   With sign-in you also see maps you no longer have. The osu! website knows how many times you
   played them, but not when, so the date there is the date of your newest score.
@@ -133,9 +140,19 @@ REPLAY KEYS
   S              sound on or off. Replays start muted
   F              full screen
   Esc            close
-  You can drop an .osr file onto the window. "Video" saves MP4 to Videos\osu! HUD.
+  You can drop an .osr file onto the window.
   Hits are counted again from the map, so a single note may differ from the game.
   The result from the file is always on the "Stats" tab.
+
+
+VIDEO
+  Replay window, "Video", "Export to MP4". The file goes to Videos\osu! HUD.
+    Size          720p, 1080p or 1440p
+    Frames        30, 60 or 120 a second. Most sites show at most 60
+    Quality       Best, or Small file for chats
+    Part          the whole map or only the A-B loop
+    Motion blur   makes fast movement look smooth at 30 and 60 frames
+  The size of the file is an estimate. A detailed background makes it larger.
 
 
 GOOD TO KNOW

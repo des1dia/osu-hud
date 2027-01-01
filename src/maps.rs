@@ -6,13 +6,15 @@ use crate::{
     find::Style,
     form,
     images::{self, Images, Job},
+    kit::{FOOT, above, but, field, foot, group, picks, square, tip},
     library::Status,
     mods::{self, DT, HD, HR},
     recommend::{Field, Goal, Item, Key, Pool, Query, Rec, STEPS, Want, minutes, plan},
     session::End,
+    signs::{Sign, sign},
     tags::Tag,
     theme::*,
-    ui::{Act, PoolEdit, clock, cut, dim, head, main_button, note, scroll, seg, spaced, tabs, type_name},
+    ui::{Act, PoolEdit, clock, cut, dim, main_button, note, scroll, seg, spaced, tabs, type_name},
     view::{Icon, icon},
     wm::list,
 };
@@ -56,10 +58,12 @@ pub struct Maps {
     find: Search,
     /// Age and seed of the Nostalgia tab.
     pub old: (usize, u64),
+    /// The name of the pool while it is being changed. True: the field has just opened.
+    name: Option<(String, bool)>,
 }
 impl Default for Maps {
     fn default() -> Self {
-        Self { tab: Tab::You, q: Query { goal: Goal::Today, pool: Pool::All, round: 0, want: Want::default() }, asked: None, page: false, find: Search::default(), old: (1, fastrand::u64(..)) }
+        Self { tab: Tab::You, q: Query { goal: Goal::Today, pool: Pool::All, round: 0, want: Want::default() }, asked: None, page: false, find: Search::default(), old: (1, fastrand::u64(..)), name: None }
     }
 }
 impl Maps {
@@ -67,6 +71,10 @@ impl Maps {
     pub fn open(&mut self, g: Goal) {
         (self.tab, self.page, self.asked) = (Tab::You, false, None);
         self.q.goal = g;
+    }
+    /// A new pool: its name can be typed right away.
+    pub fn name_it(&mut self, name: String) {
+        self.name = Some((name, true));
     }
     /// A list to ask for. Nothing is asked while the filters are open.
     pub fn due(&mut self, s: &State) -> bool {
@@ -80,14 +88,14 @@ impl Maps {
         ui.set_max_width(ui.available_width());
         if menu && tabs(ui, &mut self.tab, &[(Tab::You, "For you"), (Tab::Search, "Search"), (Tab::Old, "Nostalgia"), (Tab::Pools, "Pools")]) {
             // A tab always leads to its maps.
-            (self.page, self.find.page) = (false, false);
+            (self.page, self.find.page, self.name) = (false, false, None);
         }
         // Every tab keeps its own place in the list.
         ui.push_id(self.tab as u8, |ui| match self.tab {
             Tab::You => self.for_you(ui, s, images, acts),
             Tab::Search => search(ui, s, &mut self.find, images, acts),
             Tab::Old => old(ui, s, &mut self.old, images, acts),
-            Tab::Pools => pools(ui, s, menu, images, acts),
+            Tab::Pools => pools(ui, s, menu, &mut self.name, images, acts),
         });
     }
 
@@ -101,7 +109,7 @@ impl Maps {
         let rec = s.rec.as_ref().filter(|r| if self.page { r.plan.is_some_and(|p| p.goal == self.q.goal) } else { r.query == Some(self.q) });
         let fresh = rec.filter(|r| !s.rec_busy && !r.items.is_empty());
 
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4., 24.), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.), Sense::hover());
         let mut right = r.max.x;
         if let Some(l) = fresh {
             let done = l.items.iter().filter(|i| passed(s, i)).count();
@@ -121,10 +129,7 @@ impl Maps {
         }
         ui.add_space(4.);
 
-        const FOOT: f32 = 44.;
-        let h = (ui.available_height() - FOOT).max(80.);
-        ui.allocate_ui(vec2(ui.available_width(), h), |ui| {
-            ui.set_min_height(h);
+        above(ui, FOOT, |ui| {
             let Some(rec) = rec else {
                 if s.analysis.is_none() && !s.loading {
                     return note(ui, None, "The HUD needs 5 scores to know your level. Sign in to osu! in the launcher or play a few ranked maps.");
@@ -157,25 +162,14 @@ impl Maps {
                 }
             });
         });
-        ui.add_space(4.);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().interact_size.y = 32.;
-            ui.spacing_mut().button_padding.x = 14.;
-            let any = fresh.is_some();
-            let ready = fresh.is_some_and(|r| r.items.iter().any(|i| i.status == Status::Installed));
-            if ui.add_enabled(ready, egui::Button::new(RichText::new("Start").font(bold(14.5)).color(c::on_accent())).fill(c::accent())).on_hover_text("Opens the first map in osu!. Ctrl + PageDown in song select: the next one.").clicked() {
-                acts.push(Act::Start);
-            }
-            if ui.add_enabled(!s.rec_busy, egui::Button::new("Other maps")).on_hover_text("Pick a different set").clicked() {
-                self.q.round += 1;
-            }
-            if ui.add_enabled(any, egui::Button::new("Save as pool")).on_hover_text("Keep this list on the Pools tab").clicked() {
-                acts.push(Act::Save);
-            }
-            if s.rec_busy {
-                dim(ui, "Finding maps…");
-            }
-        });
+        let any = fresh.is_some();
+        let ready = fresh.is_some_and(|r| r.items.iter().any(|i| i.status == Status::Installed));
+        match foot(ui, &[but(Sign::Play, "Start").main().on(ready).hint("Opens the first map in osu!. Ctrl + PageDown in song select: the next one."), but(Sign::Refresh, "Other maps").on(!s.rec_busy).hint("Pick a different set"), but(Sign::Save, "Save as pool").on(any).hint("Keep this list on the Pools tab")]) {
+            Some(0) => acts.push(Act::Start),
+            Some(1) => self.q.round += 1,
+            Some(_) => acts.push(Act::Save),
+            None => {}
+        }
     }
     fn changed(&self) -> bool {
         self.q.want != Want::default() || self.q.pool != Pool::All
@@ -224,7 +218,7 @@ impl Maps {
     fn filters(&mut self, ui: &mut Ui, s: &State) {
         let form = s.analysis.as_ref().and_then(|a| form::check(&s.session.plays, a));
         let auto = s.analysis.as_ref().map(|a| (plan(a, form.as_ref(), &Query { want: Want::with(self.q.want.mods), ..self.q }), a.mods));
-        let (back, reset) = way_back(ui, self.changed(), "Back", true);
+        let (back, reset) = way_back(ui, self.changed());
         if reset {
             self.reset();
         }
@@ -236,27 +230,29 @@ impl Maps {
                 (1, _) => "You can choose more than one".into(),
                 _ => "Maps that train all of this come first".into(),
             };
-            title(ui, "Skills", &hint);
-            toggles(ui, Skill::ALL.into_iter().map(|k| (k, k.name(), w.skills.has(k), skill_color(k)))).into_iter().for_each(|k| w.skills.flip(k));
+            group(ui, "Skills", &hint, |ui| {
+                toggles(ui, Skill::ALL.into_iter().map(|k| (k, k.name(), w.skills.has(k), skill_color(k)))).into_iter().for_each(|k| w.skills.flip(k));
+            });
             let usual = mods_name(auto.map_or(0, |a| a.1));
-            title(ui, "Mods", &match w.mods {
+            let hint = match w.mods {
                 None => format!("Nothing chosen: your usual, {usual}"),
                 Some(0) => "Without mods".into(),
                 Some(m) => format!("Maps are picked for {}", mods::name(m)),
+            };
+            group(ui, "Mods", &hint, |ui| {
+                let now = w.mods;
+                let list = [(0, "No mod"), (HD, "HD"), (HR, "HR"), (DT, "DT")].map(|(m, t)| (m, t, if m == 0 { now == Some(0) } else { now.is_some_and(|n| n & m != 0) }, c::accent()));
+                for m in toggles(ui, list.into_iter()) {
+                    w.mods = match (m, now) {
+                        (0, Some(0)) => None,
+                        (0, _) => Some(0),
+                        (m, n) => Some(n.unwrap_or(0) ^ m).filter(|n| *n != 0),
+                    };
+                }
             });
-            let now = w.mods;
-            let list = [(0, "No mod"), (HD, "HD"), (HR, "HR"), (DT, "DT")].map(|(m, t)| (m, t, if m == 0 { now == Some(0) } else { now.is_some_and(|n| n & m != 0) }, c::accent()));
-            for m in toggles(ui, list.into_iter()) {
-                w.mods = match (m, now) {
-                    (0, Some(0)) => None,
-                    (0, _) => Some(0),
-                    (m, n) => Some(n.unwrap_or(0) ^ m).filter(|n| *n != 0),
-                };
-            }
-            title(ui, "Map", if w.mods.unwrap_or(auto.map_or(0, |a| a.1)) & (HR | DT) != 0 { "Numbers with the mods, as you play it" } else { "Drag an end, or the middle to move both" });
-            sliders(ui, w, auto.map(|a| (a.0.lo, a.0.hi)));
-            title(ui, "Where", "");
-            seg(ui, &mut self.q.pool, &[(Pool::All, "All maps"), (Pool::Have, "Installed"), (Pool::Missing, "Not installed")]);
+            let hint = if w.mods.unwrap_or(auto.map_or(0, |a| a.1)) & (HR | DT) != 0 { "Numbers with the mods, as you play it" } else { DRAG };
+            group(ui, "Map", hint, |ui| sliders(ui, w, auto.map(|a| (a.0.lo, a.0.hi))));
+            group(ui, "Where", "", |ui| seg(ui, &mut self.q.pool, &[(Pool::All, "All maps"), (Pool::Have, "Installed"), (Pool::Missing, "Not installed")]));
         });
         self.page = !back;
     }
@@ -316,7 +312,7 @@ fn goal_icon(p: &egui::Painter, c: egui::Pos2, g: Goal, col: Color32) {
 fn goals(ui: &mut Ui, now: &mut Goal) -> bool {
     let mut hit = false;
     const GAP: f32 = 6.;
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4., 56.), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.), Sense::hover());
     let w = (r.width() - GAP * 4.) / 5.;
     for (i, (g, name, col, about)) in GOALS.into_iter().enumerate() {
         let col = col();
@@ -339,7 +335,7 @@ fn goals(ui: &mut Ui, now: &mut Goal) -> bool {
 }
 /// How much of the training is done.
 fn steps(ui: &mut Ui, s: &State, l: Option<&Rec>) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4., 6.), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.), Sense::hover());
     ui.add_space(3.);
     // Without a list yet the line keeps its place: nothing jumps later.
     let Some(l) = l else {
@@ -564,30 +560,46 @@ fn pill(ui: &mut Ui, t: &str, own: Option<Color32>) -> (bool, bool) {
 }
 /// Pills on the left, the Filters button on the right.
 fn with_button(ui: &mut Ui, n: usize, page: &mut bool, pills: impl FnOnce(&mut Ui) -> bool) {
-    let w = ui.available_width() - 4.;
+    let w = ui.available_width();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = vec2(6., 6.);
         ui.allocate_ui_with_layout(vec2(w - 100., 27.), egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true), |ui| {
             ui.set_width(w - 100.);
             *page |= pills(ui);
         });
-        let (r, e) = ui.allocate_exact_size(vec2(94., 27.), Sense::click());
-        let e = e.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Skills, mods, stars, length, BPM, AR, OD, CS");
-        let hot = e.hovered();
-        ui.painter().rect_filled(r, 7., if hot { c::accent() } else { c::line() });
-        let col = if hot { c::on_accent() } else { c::text() };
-        let k = pos2(r.min.x + 19., r.center().y);
-        for (y, a) in [(-4., 6.), (0., 4.), (4., 2.)] {
-            ui.painter().line_segment([k + vec2(-a, y), k + vec2(a, y)], Stroke::new(1.8, col));
-        }
-        ui.painter().text(pos2(r.min.x + 32., r.center().y), Align2::LEFT_CENTER, "Filters", bold(13.5), col);
-        if n > 0 {
-            let q = r.right_top() + vec2(-3., 3.);
-            ui.painter().circle_filled(q, 8., c::accent());
-            ui.painter().text(q, Align2::CENTER_CENTER, n.to_string(), bold(11.), c::on_accent());
-        }
-        *page |= e.clicked();
+        let (r, _) = ui.allocate_exact_size(vec2(94., 27.), Sense::hover());
+        *page |= to_filters(ui, r, n);
     });
+}
+/// Opens the filters. `n`: how many are in use.
+fn to_filters(ui: &mut Ui, r: Rect, n: usize) -> bool {
+    let e = ui.interact(r, ui.id().with("filters"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Skills, mods, stars, length, BPM, AR, OD, CS");
+    let (hot, p) = (e.hovered(), ui.painter());
+    p.rect_filled(r, 7. + (r.height() - 27.) * 0.3, if hot { c::accent() } else { c::hover() });
+    let col = if hot { c::on_accent() } else { c::text() };
+    let k = pos2(r.center().x - 28., r.center().y);
+    for (y, a) in [(-4., 6.), (0., 4.), (4., 2.)] {
+        p.line_segment([k + vec2(-a, y), k + vec2(a, y)], Stroke::new(1.8, col));
+    }
+    p.text(k + vec2(13., 0.), Align2::LEFT_CENTER, "Filters", bold(13.5), col);
+    if n > 0 {
+        let q = r.right_top() + vec2(-8., 4.);
+        p.circle_filled(q, 8., c::accent());
+        p.text(q, Align2::CENTER_CENTER, n.to_string(), bold(11.), c::on_accent());
+    }
+    e.clicked()
+}
+/// Leads from the filters to the maps. It stands exactly where "Filters" was.
+fn to_maps(ui: &mut Ui, b: Rect, label: &str, ready: bool) -> bool {
+    let e = ui.interact(b, ui.id().with("back"), if ready { Sense::click() } else { Sense::hover() });
+    let arrow = label == "Back";
+    let (fill, col) = if !ready { (c::panel(), c::bar()) } else if e.hovered() { (c::accent_hi(), c::on_accent()) } else { (c::accent(), c::on_accent()) };
+    ui.painter().rect_filled(b, 7. + (b.height() - 27.) * 0.3, fill);
+    if arrow {
+        sign(ui.painter(), pos2(b.center().x - 24., b.center().y), Sign::Back, col, 1.);
+    }
+    ui.painter().text(b.center() + vec2(if arrow { 7. } else { 0. }, 0.), Align2::CENTER_CENTER, label, bold(13.5), col);
+    ready && e.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 /// Pills for lengths, AR and so on. True: one of them was clicked.
 fn ranges(ui: &mut Ui, w: &mut Want) -> bool {
@@ -602,22 +614,12 @@ fn ranges(ui: &mut Ui, w: &mut Want) -> bool {
     }
     open
 }
-/// The line above the filters. The button is exactly where "Filters" was. Returns: back, reset.
-fn way_back(ui: &mut Ui, changed: bool, label: &str, ready: bool) -> (bool, bool) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 4., 27.), Sense::hover());
+/// The line above the filters. Returns: back, reset.
+fn way_back(ui: &mut Ui, changed: bool) -> (bool, bool) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 27.), Sense::hover());
     let e = ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Filters", bold(17.), c::text()).max.x;
     let reset = changed && ui.put(Rect::from_min_size(pos2(e + 14., r.min.y), vec2(80., 27.)), egui::Button::new("Reset all")).clicked();
-    let b = r.with_min_x(r.max.x - 94.);
-    let e = ui.interact(b, ui.id().with("back"), if ready { Sense::click() } else { Sense::hover() });
-    let arrow = label == "Back";
-    let (fill, col) = if !ready { (c::panel(), c::bar()) } else if e.hovered() { (c::accent_hi(), c::on_accent()) } else { (c::accent(), c::on_accent()) };
-    ui.painter().rect_filled(b, 7., fill);
-    if arrow {
-        let k = pos2(b.min.x + 24., b.center().y);
-        ui.painter().add(egui::Shape::line(vec![k + vec2(3., -5.), k + vec2(-2.5, 0.), k + vec2(3., 5.)], Stroke::new(2.2, col)));
-    }
-    ui.painter().text(b.center() + vec2(if arrow { 7. } else { 0. }, 0.), Align2::CENTER_CENTER, label, bold(13.5), col);
-    (ready && e.on_hover_cursor(CursorIcon::PointingHand).clicked(), reset)
+    (to_maps(ui, r.with_min_x(r.max.x - 94.), "Back", true), reset)
 }
 /// The filters themselves, in place of the list.
 fn page(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
@@ -628,12 +630,7 @@ fn page(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
         ui.add_space(6.);
     });
 }
-fn title(ui: &mut Ui, t: &str, hint: &str) {
-    ui.add_space(8.);
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.), Sense::hover());
-    let e = ui.painter().text(r.left_center(), Align2::LEFT_CENTER, t, bold(15.), c::text()).max.x;
-    cut(ui, hint, FontId::proportional(13.), c::dim(), pos2(e + 10., r.min.y + 1.5), r.max.x - e - 10.);
-}
+const DRAG: &str = "Drag an end, or the middle to move both";
 /// Buttons that can be on together. Returns those clicked.
 fn toggles<T: Copy>(ui: &mut Ui, l: impl Iterator<Item = (T, &'static str, bool, Color32)>) -> Vec<T> {
     let mut out = vec![];
@@ -713,46 +710,53 @@ fn slider(ui: &mut Ui, f: Field, v: &mut Option<(f32, f32)>, auto: Option<(f32, 
 }
 
 fn search(ui: &mut Ui, s: &State, f: &mut Search, images: &mut Images, acts: &mut Vec<Act>) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().interact_size.y = 34.;
-        let clear = !f.text.is_empty();
-        let e = ui.add(egui::TextEdit::singleline(&mut f.text).hint_text("Title, artist, mapper or tag").desired_width(ui.available_width() - if clear { 66. } else { 4. }).margin(egui::Margin::symmetric(11, 8))).on_hover_text(crate::find::HELP);
-        if e.changed() {
-            (f.at, f.page) = (Some(Instant::now()), false);
-        }
-        if clear && ui.button("Clear").clicked() {
-            (f.text, f.at) = (String::new(), None);
-        }
-    });
-    ui.add_space(2.);
+    const H: f32 = 42.;
+    let top = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), H));
+    let (changed, e) = field(ui, Sign::Search, &mut f.text, "Title, artist, mapper or tag", H, top.width() - 112.);
+    if changed {
+        (f.at, f.page) = (Some(Instant::now()).filter(|_| !f.text.is_empty()), false);
+    }
+    e.on_hover_text(crate::find::HELP);
+    let side = top.with_min_x(top.max.x - 104.);
     let empty = f.text.trim().is_empty() && !f.chosen();
+    let used = f.want.ranges().count() + f.styles.count_ones() as usize + f.genre.is_some() as usize;
+    ui.add_space(4.);
     if f.page || empty {
         // There is no way back to maps that were never on the screen.
-        let (back, reset) = way_back(ui, f.chosen(), if f.asked == Key::default() { "Show maps" } else { "Back" }, !empty);
-        if reset {
-            (f.want, f.genre, f.styles) = Default::default();
-        }
+        let back = to_maps(ui, side, if f.asked == Key::default() { "Show maps" } else { "Back" }, !empty);
         page(ui, |ui| {
-            title(ui, "Style", if f.styles.count_ones() > 1 { "Maps with all of this" } else { "You can choose more than one" });
-            let col = [c::red(), c::amber(), c::amber(), c::violet(), c::teal(), c::green(), c::blue()];
-            toggles(ui, Style::ALL.into_iter().map(|k| (k, k.name(), k.within(f.styles), col[k as usize]))).into_iter().for_each(|k| k.flip(&mut f.styles));
-            title(ui, "Map", "Drag an end, or the middle to move both");
-            sliders(ui, &mut f.want, None);
-            title(ui, "Genre", "");
-            for g in toggles(ui, crate::genre::LIST.into_iter().map(|(g, t)| (g, t, f.genre == Some(g), c::accent()))) {
-                f.genre = Some(g).filter(|g| f.genre != Some(*g));
+            quick(ui, s, &mut f.want);
+            group(ui, "Style", if f.styles.count_ones() > 1 { "Maps with all of this" } else { "You can choose more than one" }, |ui| {
+                let l = Style::ALL.map(|k| {
+                    let (s, col) = look(k);
+                    (k, s, k.name(), k.within(f.styles), col)
+                });
+                let per = if ui.available_width() < 480. { 4 } else { 7 };
+                if let Some(k) = picks(ui, per, 54., &l) {
+                    k.flip(&mut f.styles);
+                }
+            });
+            group(ui, "Map", DRAG, |ui| sliders(ui, &mut f.want, None));
+            group(ui, "Genre", "", |ui| {
+                for g in toggles(ui, crate::genre::LIST.into_iter().map(|(g, t)| (g, t, f.genre == Some(g), c::accent()))) {
+                    f.genre = Some(g).filter(|g| f.genre != Some(*g));
+                }
+            });
+            if foot(ui, &[but(Sign::Refresh, "Reset all").on(f.chosen())]).is_some() {
+                (f.want, f.genre, f.styles) = Default::default();
             }
         });
         // Something was chosen, but the page stays until the player says so.
         f.page = !back;
         return;
     }
-    let mut open = false;
-    with_button(ui, f.want.ranges().count() + f.styles.count_ones() as usize + f.genre.is_some() as usize, &mut open, |ui| {
-        let mut open = ranges(ui, &mut f.want);
+    let mut open = to_filters(ui, side, used);
+    let mut pills = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing = vec2(6., 6.);
+        open |= ranges(ui, &mut f.want);
         let styles = f.styles;
         for k in Style::ALL.into_iter().filter(|k| k.within(styles)) {
-            let (hit, out) = pill(ui, k.name(), Some(c::accent()));
+            let (hit, out) = pill(ui, k.name(), Some(look(k).1));
             open |= hit;
             if out {
                 k.flip(&mut f.styles);
@@ -765,8 +769,10 @@ fn search(ui: &mut Ui, s: &State, f: &mut Search, images: &mut Images, acts: &mu
                 f.genre = None;
             }
         }
-        open
-    });
+    };
+    if used > 0 {
+        ui.horizontal_wrapped(|ui| pills(ui));
+    }
     f.page |= open;
     let now = f.key();
     if now != f.asked {
@@ -799,28 +805,52 @@ fn search(ui: &mut Ui, s: &State, f: &mut Search, images: &mut Images, acts: &mu
     scroll(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.;
         if !r.own.is_empty() {
-            head(ui, &if r.all > r.own.len() { format!("Installed: {}, closest to your level first", spaced(r.all as i32)) } else { format!("Installed: {}", r.all) });
+            crate::kit::title(ui, "Installed", &if r.all > r.own.len() { format!("{}, closest to your level first", spaced(r.all as i32)) } else { r.all.to_string() });
             let few = if f.wide || r.site.is_empty() { r.own.len() } else { 4 };
             r.own.iter().take(few).for_each(|i| card(ui, i, passed(s, i), &lit, images, acts));
-            if r.own.len() > few && ui.button(format!("Show {} more installed", r.own.len() - few)).clicked() {
+            if r.own.len() > few && foot(ui, &[but(Sign::Plus, &format!("Show {} more installed", r.own.len() - few))]).is_some() {
                 f.wide = true;
             }
         }
         if !r.site.is_empty() {
-            head(ui, "On the osu! website");
+            crate::kit::title(ui, "On the osu! website", "");
             r.site.iter().for_each(|i| card(ui, i, passed(s, i), &lit, images, acts));
         }
         r.notes.iter().for_each(|n| dim(ui, n));
         if r.busy {
             dim(ui, "Searching the osu! website…");
         } else if r.more {
-            if ui.button("Show more").clicked() {
+            if foot(ui, &[but(Sign::Plus, "Show more")]).is_some() {
                 acts.push(Act::More);
             }
         } else if r.own.is_empty() && r.site.is_empty() {
-            note(ui, None, "Nothing found. Loosen a filter or try another word.");
+            tip(ui, Sign::Search, c::dim(), "Nothing found. Loosen a filter or try another word.");
         }
     });
+}
+/// The picture and the color of a style.
+fn look(k: Style) -> (Sign, Color32) {
+    match k {
+        Style::Jumps => (Sign::Aim, c::red()),
+        Style::Streams => (Sign::Stream, c::amber()),
+        Style::Tapping => (Sign::Bolt, c::amber()),
+        Style::Alt => (Sign::Keys, c::violet()),
+        Style::Tech => (Sign::Tech, c::teal()),
+        Style::Precision => (Sign::Dot, c::green()),
+        Style::Reading => (Sign::Eye, c::blue()),
+    }
+}
+/// Ready filters. A second click takes one off.
+fn quick(ui: &mut Ui, s: &State, w: &mut Want) {
+    let (len, bpm) = (Field::Length.span(), Field::Bpm.span());
+    let mut l = vec![(Field::Length, (len.0, 90.), Sign::Clock, "Under 1:30", c::teal()), (Field::Length, (240., len.1), Sign::Loop, "Over 4:00", c::violet()), (Field::Bpm, (200., bpm.1), Sign::Fast, "200+ BPM", c::red())];
+    if let Some(a) = &s.analysis {
+        l.insert(0, (Field::Stars, ((a.comfort * 10. - 3.).round() / 10., (a.comfort * 10. + 3.).round() / 10.), Sign::Star, "My level", c::accent()));
+    }
+    let l: Vec<_> = l.into_iter().map(|(f, v, s, t, col)| ((f, v), s, t, w.get(f) == Some(v), col)).collect();
+    if let Some((f, v)) = picks(ui, l.len(), 38., &l) {
+        w.set(f, Some(v).filter(|v| w.get(f) != Some(*v)));
+    }
 }
 /// Maps the player knew well and forgot.
 fn old(ui: &mut Ui, s: &State, q: &mut (usize, u64), images: &mut Images, acts: &mut Vec<Act>) {
@@ -832,23 +862,20 @@ fn old(ui: &mut Ui, s: &State, q: &mut (usize, u64), images: &mut Images, acts: 
         seg(ui, &mut q.0, &crate::nostalgia::AGES);
     });
     ui.add_space(2.);
-    let foot = 44.;
-    let h = (ui.available_height() - foot).max(80.);
     let now = s.old.as_ref().filter(|o| o.key == *q);
     if now.is_none() {
         acts.push(Act::Old);
     }
-    ui.allocate_ui(vec2(ui.available_width(), h), |ui| {
-        ui.set_min_height(h);
+    above(ui, FOOT, |ui| {
         let Some(o) = now.filter(|o| !o.busy || !o.own.is_empty()) else { return ghosts(ui, "Finding maps…") };
         scroll(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.;
             if !o.own.is_empty() {
-                head(ui, &format!("Installed: {} of {}", o.own.len(), spaced(o.all as i32)));
+                crate::kit::title(ui, "Installed", &format!("{} of {}", o.own.len(), spaced(o.all as i32)));
                 o.own.iter().for_each(|i| card(ui, i, passed(s, i), &|_| false, images, acts));
             }
             if !o.site.is_empty() {
-                head(ui, "Not installed any more");
+                crate::kit::title(ui, "Not installed any more", "");
                 o.site.iter().for_each(|i| card(ui, i, passed(s, i), &|_| false, images, acts));
             }
             if let Some(n) = &o.note {
@@ -857,50 +884,89 @@ fn old(ui: &mut Ui, s: &State, q: &mut (usize, u64), images: &mut Images, acts: 
             if o.busy {
                 dim(ui, "Asking the osu! website about your old maps…");
             } else if o.own.is_empty() && o.site.is_empty() {
-                note(ui, None, "No maps from that long ago. Pick a shorter time.");
+                tip(ui, Sign::Clock, c::dim(), "No maps from that long ago. Pick a shorter time.");
             }
         });
     });
-    ui.add_space(4.);
+    let ready = now.is_some_and(|o| !o.own.is_empty() || !o.busy);
+    let own = now.map_or(&[][..], |o| &o.own);
+    match foot(ui, &[but(Sign::Play, "Surprise me").main().on(!own.is_empty()).hint("Opens one of these maps in osu!"), but(Sign::Shuffle, "Other maps").on(ready).hint("Another random list")]) {
+        Some(0) => acts.extend(fastrand::choice(own).map(|i| Act::Click(i.set, i.id, format!("{} [{}]", i.title, i.version), None))),
+        Some(_) => q.1 = fastrand::u64(..),
+        None => {}
+    }
+}
+/// The line above a pool: which one, its name, new, delete.
+fn which(ui: &mut Ui, p: &crate::pools::Pools, name: &mut Option<(String, bool)>, acts: &mut Vec<Act>) {
+    const H: f32 = 36.;
+    let mut edit = |e| acts.push(Act::PoolEdit(e));
     ui.horizontal(|ui| {
-        ui.spacing_mut().interact_size.y = 32.;
-        ui.spacing_mut().button_padding.x = 14.;
-        let ready = now.is_some_and(|o| !o.own.is_empty() || !o.busy);
-        if ui.add_enabled(ready, egui::Button::new(RichText::new("Shuffle").font(bold(14.5)).color(c::on_accent())).fill(c::accent())).on_hover_text("Other random maps").clicked() {
-            q.1 = fastrand::u64(..);
+        ui.spacing_mut().item_spacing.x = 6.;
+        ui.spacing_mut().interact_size.y = H;
+        let wide = ui.available_width();
+        if let Some((t, opened)) = name {
+            let (_, e) = field(ui, Sign::Pen, t, "Name of the pool", H, wide - 84.);
+            if std::mem::take(opened) {
+                e.request_focus();
+                // The old name is selected: typing replaces it.
+                let mut st = egui::text_edit::TextEditState::load(ui.ctx(), e.id).unwrap_or_default();
+                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(t.chars().count()));
+                st.cursor.set_char_range(Some(all));
+                st.store(ui.ctx(), e.id);
+            }
+            if t.chars().count() > crate::pools::NAME {
+                *t = t.chars().take(crate::pools::NAME).collect();
+            }
+            let enter = e.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let save = square(ui, Sign::Check, H, !t.trim().is_empty(), "Save the name") || enter;
+            let leave = square(ui, Sign::Close, H, true, "Keep the old name");
+            if save {
+                edit(PoolEdit::Rename(t.clone()));
+            }
+            if save || leave {
+                *name = None;
+            }
+            return;
+        }
+        let Some(c) = p.current() else {
+            if foot(ui, &[but(Sign::Plus, "New pool").main()]).is_some() {
+                edit(PoolEdit::New);
+            }
+            return;
+        };
+        let w = &mut ui.visuals_mut().widgets;
+        for w in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+            w.corner_radius = 9.into();
+        }
+        egui::ComboBox::from_id_salt("pool").width(wide - 126.).height(420.).truncate().selected_text(RichText::new(&c.name).font(bold(14.5))).show_ui(ui, |ui| {
+            for (i, x) in p.list.iter().enumerate() {
+                if ui.selectable_label(i == p.now, format!("{}  ({})", x.name, x.maps.len())).clicked() {
+                    edit(PoolEdit::Pick(i));
+                }
+            }
+        });
+        if square(ui, Sign::Pen, H, true, "Rename") {
+            *name = Some((c.name.clone(), true));
+        }
+        if square(ui, Sign::Plus, H, true, "New pool") {
+            edit(PoolEdit::New);
+        }
+        if square(ui, Sign::Trash, H, true, "Delete this pool here. Maps and osu! collections stay.") {
+            edit(PoolEdit::Delete);
         }
     });
+    ui.add_space(3.);
 }
-fn pools(ui: &mut Ui, s: &State, menu: bool, images: &mut Images, acts: &mut Vec<Act>) {
+fn pools(ui: &mut Ui, s: &State, menu: bool, name: &mut Option<(String, bool)>, images: &mut Images, acts: &mut Vec<Act>) {
     let p = &s.pools;
     let edit = |acts: &mut Vec<Act>, e| acts.push(Act::PoolEdit(e));
     if menu {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().interact_size.y = 32.;
-            if let Some(c) = p.current() {
-                egui::ComboBox::from_id_salt("pool").width((ui.available_width() - 150.).max(150.)).height(420.).truncate().selected_text(RichText::new(&c.name).font(bold(14.))).show_ui(ui, |ui| {
-                    for (i, x) in p.list.iter().enumerate() {
-                        if ui.selectable_label(i == p.now, format!("{}  ({})", x.name, x.maps.len())).clicked() {
-                            edit(acts, PoolEdit::Pick(i));
-                        }
-                    }
-                });
-            }
-            if ui.button("New").on_hover_text("Create an empty pool").clicked() {
-                edit(acts, PoolEdit::New);
-            }
-            if p.current().is_some() && ui.button("Delete").on_hover_text("Delete this pool here. Maps and osu! collections stay.").clicked() {
-                edit(acts, PoolEdit::Delete);
-            }
-        });
-        ui.add_space(2.);
+        which(ui, p, name, acts);
     }
-    let foot = if !menu { 0. } else if p.waiting { 122. } else { 66. };
-    let h = (ui.available_height() - foot).max(60.);
-    ui.allocate_ui(vec2(ui.available_width(), h), |ui| {
-        ui.set_min_height(h);
+    let wait = if p.waiting { 52. } else { 0. };
+    above(ui, if menu { FOOT + wait } else { 0. }, |ui| {
         let Some(pool) = p.current().filter(|c| !c.maps.is_empty()) else {
-            return note(ui, None, "Empty. Save a list from For you, or add the current map.");
+            return tip(ui, Sign::Save, c::dim(), "Empty. Save a list from For you, or add the current map.");
         };
         scroll(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 5.;
@@ -950,25 +1016,26 @@ fn pools(ui: &mut Ui, s: &State, menu: bool, images: &mut Images, acts: &mut Vec
     if !menu {
         return;
     }
-    ui.add_space(4.);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().interact_size.y = 32.;
-        let any = p.current().is_some_and(|c| c.maps.iter().any(|m| p.have.contains(&m.set)));
-        if main_button(ui, "Next map  ›", any) {
-            acts.push(Act::Step(1));
-        }
-        if ui.add_enabled(any, egui::Button::new("‹  Previous")).clicked() {
-            acts.push(Act::Step(-1));
-        }
-        if ui.add_enabled(s.tick.id > 0, egui::Button::new("Add current map")).on_hover_text("The map selected in osu! right now").clicked() {
-            acts.push(Act::AddCurrent);
-        }
-    });
-    dim(ui, "Or Ctrl + PageDown and PageUp in song select");
     if p.waiting {
-        dim(ui, "Goes to osu! collections when you close osu!");
-        if ui.add_enabled(s.game && !s.tick.play, egui::Button::new("Restart osu! now")).on_hover_text("osu! closes, the collections are saved, and osu! opens again on this map").clicked() {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
+        ui.painter().rect_filled(r, 10., c::ink().lerp_to_gamma(c::amber(), 0.13));
+        sign(ui.painter(), r.left_center() + vec2(20., 0.), Sign::Save, c::amber(), 0.7);
+        let b = Rect::from_min_max(pos2(r.max.x - 128., r.min.y + 7.), pos2(r.max.x - 8., r.max.y - 7.));
+        cut(ui, "Goes to osu! collections when osu! closes", FontId::proportional(13.), c::text(), r.min + vec2(38., 12.), b.min.x - r.min.x - 46.);
+        let on = s.game && !s.tick.play;
+        let e = ui.interact(b, ui.id().with("restart"), if on { Sense::click() } else { Sense::hover() });
+        ui.painter().rect_filled(b, 8., if on && e.hovered() { c::line() } else { c::raise() });
+        ui.painter().text(b.center(), Align2::CENTER_CENTER, "Restart osu! now", bold(12.5), if on { c::text() } else { c::bar() });
+        if e.on_hover_text("osu! closes, the collections are saved, and osu! opens again on this map").clicked() {
             acts.push(Act::Restart);
         }
+        ui.add_space(wait - 42. - ui.spacing().item_spacing.y);
+    }
+    let any = p.current().is_some_and(|c| c.maps.iter().any(|m| p.have.contains(&m.set)));
+    match foot(ui, &[but(Sign::Prev, "").on(any).hint("Previous map. Ctrl + PageUp in song select."), but(Sign::Next, "Next map").main().on(any).hint("Ctrl + PageDown in song select"), but(Sign::Plus, "Add current map").on(s.tick.id > 0).hint("The map selected in osu! right now")]) {
+        Some(0) => acts.push(Act::Step(-1)),
+        Some(1) => acts.push(Act::Step(1)),
+        Some(_) => acts.push(Act::AddCurrent),
+        None => {}
     }
 }

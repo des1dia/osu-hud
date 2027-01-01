@@ -3639,7 +3639,7 @@ dependencies = [
 
 [[package]]
 name = "osu-hud"
-version = "8.4.3"
+version = "8.5.0"
 dependencies = [
  "anyhow",
  "asdf-overlay-client",
@@ -3658,6 +3658,7 @@ dependencies = [
  "md5",
  "miniz_oxide 0.8.9",
  "openh264",
+ "openh264-sys2",
  "parking_lot",
  "rfd",
  "rmp-serde",

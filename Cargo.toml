@@ -1,6 +1,6 @@
 [package]
 name = "osu-hud"
-version = "8.4.3"
+version = "8.5.0"
 edition = "2024"
 description = "Overlay and launcher for osu!stable"
 license = "MIT"
@@ -16,6 +16,7 @@ lzma-rs = "0.3"
 md5 = "0.7"
 miniz_oxide = "0.8"
 openh264 = "0.9.10"
+openh264-sys2 = "0.9.10"
 rosu-map = "0.2.2"
 rosu-pp = "4.0.1"
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "ogg", "vorbis", "wav", "pcm", "flac"] }

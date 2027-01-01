@@ -3,7 +3,9 @@ use crate::{
     api::{Api, Http},
     config::{self, Auth},
     images::Images,
+    kit::{but, field, foot, square},
     share,
+    signs::Sign,
     social::{Person, ago, face, friends, unix},
     theme::*,
     ui::cut,
@@ -74,14 +76,14 @@ impl Picker {
         }
         let (mut close, top) = (false, ui.cursor().min.y);
         ui.horizontal(|ui| {
-            if ui.button("‹  Back").clicked() {
-                close = true;
-            }
-            ui.add(egui::TextEdit::singleline(&mut self.find).hint_text("Find a friend").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 5)));
+            close = square(ui, Sign::Back, 36., true, "Back");
+            let w = ui.available_width();
+            field(ui, Sign::Search, &mut self.find, "Find a friend", 36., w);
         });
         ui.add_space(4.);
-        const FOOT: f32 = 78.;
-        let h = (height - (ui.cursor().min.y - top) - FOOT).max(60.);
+        let about = format!("Your friend gets a code in the osu! chat. Your HUD has to run until the download, up to {} days. They do not see your IP address.", share::DAYS);
+        let about = ui.painter().layout(about, FontId::proportional(12.), c::dim(), ui.available_width());
+        let h = (height - (ui.cursor().min.y - top) - about.size().y - 60.).max(60.);
         let mut to = None;
         crate::theme::finger(egui::ScrollArea::vertical()).id_salt("send").auto_shrink(false).max_height(h).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.;
@@ -103,18 +105,16 @@ impl Picker {
             self.steps.insert(id, Step::Busy);
             let _ = self.tx.send(id);
         }
-        ui.add_space(4.);
-        ui.horizontal(|ui| {
-            if ui.button("Copy file").on_hover_text("For Discord and others: paste it with Ctrl + V").clicked() {
-                self.copied = Some(self.copy().map_err(|e| format!("{e:#}")));
-            }
-            match &self.copied {
-                Some(Ok(())) => _ = ui.label(RichText::new("Copied. Paste it with Ctrl + V.").color(c::green())),
-                Some(Err(e)) => _ = ui.label(RichText::new(e).color(c::red())),
-                None => {}
-            }
-        });
-        ui.label(RichText::new(format!("Your friend gets a chat message with a code and downloads the replay while your HUD runs, up to {} days. They do not see your IP address.", share::DAYS)).size(12.).color(c::dim()));
+        ui.add_space(2.);
+        let done = matches!(self.copied, Some(Ok(())));
+        if foot(ui, &[but(if done { Sign::Check } else { Sign::Save }, if done { "Copied. Paste it with Ctrl + V" } else { "Copy the file" }).hint("For Discord and others: paste it with Ctrl + V")]).is_some() {
+            self.copied = Some(self.copy().map_err(|e| format!("{e:#}")));
+        }
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), about.size().y), Sense::hover());
+        match &self.copied {
+            Some(Err(e)) => _ = cut(ui, e, FontId::proportional(12.5), c::red(), r.min, r.width()),
+            _ => _ = ui.painter().galley(r.min, about, c::dim()),
+        }
         close
     }
     fn row(&self, ui: &mut Ui, images: &mut Images, p: &Person) -> bool {
@@ -159,7 +159,7 @@ impl Picker {
         let d = std::env::temp_dir().join("osu-hud");
         std::fs::create_dir_all(&d)?;
         let f = d.join(format!("{}.osr", win::file_name(&format!("{} - {}", self.item.player, self.item.title))));
-        std::fs::write(&f, std::fs::read(&self.item.file)?)?;
+        std::fs::write(&f, share::load(&self.item.file)?)?;
         win::copy_file(&f)
     }
 }

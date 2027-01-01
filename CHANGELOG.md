@@ -1,5 +1,30 @@
 # Changelog
 
+## 8.5.0
+
+### Added
+- Pools can be renamed: the pencil next to the list. A new pool asks for its name at once. Its osu! collection gets the new name too, when osu! closes.
+- Video export: 1440p, 30 and 120 frames a second, motion blur, Best or Small file, the whole map or only the A–B loop, and an estimate of the file size.
+- Session: a click on a play opens its map in osu!.
+- Search: ready filters for your level, short maps, long maps and 200+ BPM.
+- Nostalgia: "Surprise me" opens one of the maps.
+
+### Changed
+- **Last play never opens by itself.** It is a tab of **Current map** now. A small dot shows that there is a new play. "Mistakes after each map" is gone from the settings.
+- **Session is a widget of its own**, like Player. Progress moved to Player.
+- New bar at the bottom: windows, widgets, **Customize** (it was called Panels), then Launcher and Close. "Stop HUD" is at the end of Customize and asks for a second click.
+- New look of Session, Last play, Search and Current map. The line of Last play shows the whole map: point at a mistake to see its cause, click to watch it.
+- All panels have the same buttons at the bottom, over the whole width.
+- Search: "Filters" is next to the search field, and "Back" is in the same place.
+
+### Fixed
+- **Video: broken pixels.** The encoder saved bits on parts of the picture it took for background, and old blocks stayed on the screen. Every frame has the same quality now.
+- **Video: uneven movement.** The cursor trail is an even line instead of separate dots, and motion blur fills the gaps between frames.
+- **Only osu! replays can be sent.** Before, only the beginning of the file was checked, so other data could hide behind it, or the file could be replaced after sharing. Now the whole file is checked before it is sent and again before it is saved.
+- Notes you did not press at all were missing from the statistics of mistakes. So Last play could name the wrong part of the map, and My mistakes counted too few misses. Your replays are counted again once.
+- A damaged replay could unpack into gigabytes of memory. It is refused now.
+- The scroll bar does not show on panels pinned to the game.
+
 ## 8.4.3
 
 ### Added

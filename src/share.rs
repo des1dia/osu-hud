@@ -242,7 +242,8 @@ async fn give(i: Incoming) -> Result<()> {
     let mut pass = [0; 16];
     rx.read_exact(&mut pass).await?;
     let pass = hex(&pass);
-    let Some((to, b)) = active().into_iter().find(|x| x.0 == pass).and_then(|x| Some((x.1, fs::read(x.2).ok()?))) else {
+    // The file was checked when it was shared. Somebody could have put another one in its place since.
+    let Some((to, b)) = active().into_iter().find(|x| x.0 == pass).and_then(|x| Some((x.1, load(&x.2).ok()?))) else {
         c.close(GONE.into(), b"gone");
         return Ok(());
     };
@@ -255,11 +256,15 @@ async fn give(i: Incoming) -> Result<()> {
     Ok(())
 }
 
+/// A replay that may go out. Any other file gives an error, whatever its name is.
+pub fn load(file: &Path) -> Result<Vec<u8>> {
+    let size = fs::metadata(file).context("the replay file cannot be read")?.len();
+    ensure!(size <= LIMIT as u64, "this replay is too long to send");
+    osr::strict(&fs::read(file).context("the replay file cannot be read")?).context("Only osu! replays can be sent")
+}
 /// Makes a replay available for one player. Waits until the relay is ready, so that the code works at once.
 pub fn offer(file: &Path, to: i64) -> Result<Code> {
-    let b = fs::read(file).context("the replay file cannot be read")?;
-    osr::head(&b)?;
-    ensure!(b.len() <= LIMIT, "this replay is too long to send");
+    let b = load(file)?;
     let (key, pass) = (secret()?, SecretKey::generate().to_bytes());
     let pass: [u8; 16] = pass[..16].try_into().unwrap();
     fs::create_dir_all(dir())?;
@@ -338,7 +343,8 @@ impl Loads {
                 match r {
                     Ok(b) => {
                         let f = place(&c.key());
-                        let r = fs::create_dir_all(received()).and_then(|_| fs::write(&f, b));
+                        let tmp = f.with_extension("tmp");
+                        let r = fs::create_dir_all(received()).and_then(|_| fs::write(&tmp, b)).and_then(|_| fs::rename(tmp, &f));
                         meet(from);
                         return set(r.map_or_else(|e| State::Failed(format!("The replay was not saved: {e}")), |_| State::Done(f)));
                     }
@@ -401,14 +407,8 @@ async fn get(e: &Endpoint, c: &Code, found: impl Fn()) -> Result<Vec<u8>, Miss> 
         _ => return Err(Miss::Away),
     };
     conn.close(0u32.into(), b"done");
-    check(&b).context("This is not a replay, so it was not saved")?;
-    Ok(b)
-}
-/// Everything that comes from the other side must be a replay from start to end.
-fn check(b: &[u8]) -> Result<()> {
-    let h = osr::head(b)?;
-    ensure!(h.mode == 0, "osu!standard only");
-    osr::frames(b, &h).map(|_| ())
+    // The other side can run any program it likes, so this check is the one that counts.
+    Ok(osr::strict(&b).context("This is not a replay, so it was not saved")?)
 }
 
 #[cfg(test)]
@@ -433,11 +433,59 @@ mod tests {
     }
     #[test]
     fn takes_only_replays() {
-        let h = osr::Head { version: 20250101, md5: "abc".into(), player: "Игрок".into(), ..Default::default() };
+        let check = osr::strict;
+        let h = osr::Head { version: 20250101, md5: "a".repeat(32), player: "Игрок".into(), ..Default::default() };
         let f = [osr::Frame { t: 10, x: 1., y: 2., keys: 0 }, osr::Frame { t: 26, x: 5., y: 6., keys: 5 }];
         let b = osr::tests::build(&h, &f);
         assert!(check(&b).is_ok());
         assert!(check(&osr::tests::build(&osr::Head { mode: 3, ..h.clone() }, &f)).is_err());
         assert!([&b[..b.len() / 2], b"MZ\x90\0\x03\0\0\0", b"", &b[..20]].iter().all(|b| check(b).is_err()));
+    }
+    /// Needs a relay: HUD_RELAY=http://localhost:3340. A real exchange, a file that was swapped after sharing, and a HUD that sends something else.
+    #[cfg(feature = "demo")]
+    #[test]
+    fn exchange() {
+        if std::env::var_os("HUD_RELAY").is_none() {
+            return;
+        }
+        let h = osr::Head { version: 20250101, md5: "a".repeat(32), player: "x".into(), ..Default::default() };
+        let f: Vec<_> = (0..900).map(|i| osr::Frame { t: i * 16, x: i as f32, y: 2., keys: 0 }).collect();
+        let b = osr::tests::build(&h, &f);
+        let file = config::data_dir().join("one.osr");
+        fs::create_dir_all(config::data_dir()).unwrap();
+        fs::write(&file, &b).unwrap();
+        let ask = |c: &Code| runtime().unwrap().block_on(fetch(c, || ()));
+        serve();
+        let c = offer(&file, 5).unwrap();
+        assert_eq!(ask(&c).unwrap(), b);
+        // The shared copy is swapped for a program.
+        let (.., copy) = active().remove(0);
+        fs::write(&copy, b"MZ not a replay").unwrap();
+        assert!(matches!(ask(&c), Err(Miss::Gone)), "a swapped file does not go out");
+        fs::remove_file(copy).unwrap();
+        for x in [b"MZ not a replay".to_vec(), [&b[..], b"PK"].concat(), vec![7; LIMIT + 1]] {
+            fs::write(&file, &x).unwrap();
+            assert!(offer(&file, 5).is_err());
+            // Another program that gives this to anybody who asks.
+            let key = SecretKey::generate();
+            let c = Code { relay: 0, id: *key.public().as_bytes(), pass: [1; 16] };
+            let (ready, wait) = std::sync::mpsc::channel();
+            let evil = std::thread::spawn(move || {
+                runtime().unwrap().block_on(async {
+                    let e = endpoint(key).await.unwrap();
+                    ready.send(()).unwrap();
+                    let c = e.accept().await.unwrap().await.unwrap();
+                    let (mut tx, _rx) = c.accept_bi().await.unwrap();
+                    let _ = tx.write_all(&x).await;
+                    let _ = tx.finish();
+                    let _ = tokio::time::timeout(Duration::from_secs(5), c.closed()).await;
+                });
+            });
+            wait.recv().unwrap();
+            let r = ask(&c);
+            assert!(matches!(r, Err(Miss::Other(_) | Miss::Away)), "{r:?}");
+            println!("refused: {r:?}");
+            evil.join().unwrap();
+        }
     }
 }

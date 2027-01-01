@@ -125,11 +125,11 @@ fn card(p: &egui::Painter, n: &Notice, face: Option<&egui::TextureHandle>, logo:
 
 /// Draws what egui draws, without a graphics card.
 #[derive(Default)]
-struct Soft {
+pub struct Soft {
     textures: HashMap<TextureId, (usize, usize, Vec<Color32>)>,
 }
 impl Soft {
-    fn load(&mut self, id: TextureId, d: &epaint::ImageDelta) {
+    pub fn load(&mut self, id: TextureId, d: &epaint::ImageDelta) {
         let epaint::ImageData::Color(i) = &d.image;
         let [w, h] = i.size;
         let Some([x, y]) = d.pos else {
@@ -143,7 +143,7 @@ impl Soft {
             }
         }
     }
-    fn mesh(&self, out: &mut Picture, m: &epaint::Mesh, clip: Rect, scale: f32) {
+    pub fn mesh(&self, out: &mut Picture, m: &epaint::Mesh, clip: Rect, scale: f32) {
         let Some((tw, th, tex)) = self.textures.get(&m.texture_id) else { return };
         let edge = |v: f32, max: usize| (v * scale).round().clamp(0., max as f32) as i64;
         let (cx, cy) = ((edge(clip.min.x, out.w), edge(clip.max.x, out.w)), (edge(clip.min.y, out.h), edge(clip.max.y, out.h)));

@@ -173,7 +173,9 @@ pub fn stat(m: &Map, j: &Judged) -> Stat {
         if matches!(o.kind, Kind::Spinner { .. }) || o.t > end || away[i] {
             continue;
         }
-        let Some((t, ok)) = j.states[i].head else { continue };
+        // A circle that nobody pressed has no head, only a result.
+        let st = &j.states[i];
+        let Some((t, ok)) = st.head.or(st.done.map(|d| (d.0, d.1 != Res::Miss))) else { continue };
         let (part, step) = place(i);
         let err = ok.then(|| ((t - o.t) / rate) as f32);
         let put = |b: &mut Bin| b.note(!ok, err);
