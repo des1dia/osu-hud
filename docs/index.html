@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>osu! HUD: overlay and launcher for osu!stable</title>
+<meta name="description" content="A free overlay and launcher for osu!stable on Windows. See why you missed, get maps for your weak spot, watch and export replays.">
+<meta name="theme-color" content="#ff7ab8">
+<link rel="canonical" href="https://des1dia.github.io/osu-hud/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="osu! HUD">
+<meta property="og:description" content="Overlay and launcher for osu!stable. See why you missed. Know what to play next.">
+<meta property="og:url" content="https://des1dia.github.io/osu-hud/">
+<meta property="og:image" content="https://des1dia.github.io/osu-hud/overlay.png">
+<meta property="og:image:width" content="1600">
+<meta property="og:image:height" content="900">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="site/icon.png">
+<link rel="preload" href="site/barlow-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: Barlow; font-weight: 400; font-display: swap; src: url(site/barlow-latin-400-normal.woff2) format("woff2"); }
+@font-face { font-family: Barlow; font-weight: 500; font-display: swap; src: url(site/barlow-latin-500-normal.woff2) format("woff2"); }
+@font-face { font-family: Barlow; font-weight: 600; font-display: swap; src: url(site/barlow-latin-600-normal.woff2) format("woff2"); }
+/* The colors of the program itself */
+:root {
+  --ink: hsl(255 22% 10.6%); --panel: hsl(255 22% 13.7%); --raise: hsl(255 22% 17.5%); --hover: hsl(255 22% 22.4%); --line: hsl(255 22% 26.9%);
+  --text: #f3f0fa; --dim: hsl(255 18% 72%); --pink: #ff7ab8; --pink-hi: #ff9bca; --on-pink: #2a1120;
+  --red: #ff6b78; --green: #8be06a; --amber: #ffc24d;
+  --wide: 84rem; --side: clamp(1.25rem, 4vw, 3.5rem);
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 2rem; }
+body { margin: 0; background: var(--ink); color: var(--text); font: 400 1.125rem/1.55 Barlow, "Segoe UI", system-ui, sans-serif; }
+img, video { display: block; max-width: 100%; height: auto; }
+a { color: inherit; text-underline-offset: .2em; text-decoration-thickness: 1px; }
+a:hover { color: var(--pink-hi); }
+:focus-visible { outline: 3px solid var(--pink); outline-offset: 3px; border-radius: 4px; }
+h1, h2, h3 { font-weight: 600; line-height: 1.08; letter-spacing: -.012em; margin: 0; text-wrap: balance; }
+h2 { font-size: clamp(1.9rem, 3.6vw, 2.9rem); }
+h3 { font-size: 1.35rem; line-height: 1.25; letter-spacing: 0; }
+p { margin: 0; text-wrap: pretty; }
+.row { max-width: var(--wide); margin-inline: auto; padding-inline: var(--side); }
+
+.top { display: flex; align-items: center; gap: 1.75rem; padding-block: 1.25rem; }
+.top .name { display: flex; align-items: center; gap: .7rem; font-weight: 600; font-size: 1.2rem; text-decoration: none; margin-right: auto; }
+.top img { width: 34px; height: 34px; }
+.top a { text-decoration: none; }
+
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 3.25rem; padding: .6rem 1.5rem; border: 0; border-radius: 9px; font: 600 1.125rem/1.2 Barlow, "Segoe UI", sans-serif; text-decoration: none; cursor: pointer; }
+.btn.main { background: var(--pink); color: var(--on-pink); }
+.btn.main:hover { background: var(--pink-hi); color: var(--on-pink); }
+.btn.calm { background: var(--hover); color: var(--text); }
+.btn.calm:hover { background: var(--line); color: var(--text); }
+
+.hero { padding-block: clamp(1.5rem, 3.5vw, 3rem) clamp(1.75rem, 3vw, 2.5rem); display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 1.5rem clamp(2rem, 6vw, 6rem); align-items: end; }
+h1 { font-size: clamp(2.5rem, 4.55vw, 4.2rem); line-height: 1.04; letter-spacing: -.022em; }
+h1 span { display: block; }
+.hero p { color: var(--dim); font-size: 1.25rem; line-height: 1.45; }
+.hero .go { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.5rem; }
+.hero small { display: block; margin-top: .85rem; color: var(--dim); font-size: 1rem; min-height: 1.5rem; }
+
+/* The stage: a play, and the overlay that opens over it */
+.stage { max-width: 92rem; margin-inline: auto; padding-inline: clamp(0rem, 2vw, 2rem); }
+.scroll { overflow-x: auto; border-radius: 14px; }
+.screen { position: relative; aspect-ratio: 16 / 9; container-type: inline-size; background: #150f24 center/cover url(site/poster.webp); overflow: hidden; }
+.screen video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.shade { position: absolute; inset: 0; background: rgb(9 7 14 / .5); opacity: 0; transition: opacity .12s linear; }
+.over { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; visibility: hidden; transition: opacity .12s linear, visibility 0s .12s; }
+.open .shade { opacity: 1; }
+.open .over { opacity: 1; visibility: visible; transition-delay: 0s; }
+.pp { position: absolute; left: 1.5cqw; top: 44.2cqw; width: 15.63cqw; height: 7.4cqw; border-radius: .65cqw; background: var(--ink); display: grid; place-content: center; text-align: center; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.pp b { font-weight: 500; font-size: 3.3cqw; }
+.pp i { font-style: normal; color: var(--pink); font-size: 1.25cqw; margin-left: .3cqw; }
+.pp div { font-size: 1.05cqw; margin-top: .25cqw; display: flex; gap: .8cqw; justify-content: center; }
+.open .pp { visibility: hidden; }
+.ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 1.5rem; padding-bottom: 1.15rem; }
+.keys { display: inline-flex; align-items: center; gap: .55rem; padding: 0; border: 0; background: none; color: var(--text); font: 500 1.125rem/1 Barlow, "Segoe UI", sans-serif; cursor: pointer; }
+.keys kbd { font: 600 1.05rem/1 Barlow, "Segoe UI", sans-serif; background: var(--raise); border: 1px solid var(--line); border-bottom-width: 4px; border-radius: 8px; padding: .75rem 1.05rem; transition: transform .06s, border-bottom-width .06s; }
+.keys:hover kbd { background: var(--hover); }
+.keys:active kbd, .keys[aria-pressed="true"] kbd { border-bottom-width: 1px; transform: translateY(3px); background: var(--pink); border-color: var(--pink); color: var(--on-pink); }
+.keys span { margin-left: .5rem; }
+.ctl p { color: var(--dim); font-size: 1.05rem; }
+.ctl .hold { margin-left: auto; background: none; border: 0; color: var(--dim); font: 500 1rem/1 Barlow, "Segoe UI", sans-serif; text-decoration: underline; text-underline-offset: .25em; cursor: pointer; padding: .6rem 0; }
+.ctl .hold:hover { color: var(--text); }
+
+.part { padding-block: clamp(4.5rem, 10vw, 8.5rem) 0; display: grid; gap: 2rem clamp(2.5rem, 7vw, 7rem); align-items: center; }
+.miss { grid-template-columns: minmax(0, 1fr) minmax(0, 29rem); }
+.maps { grid-template-columns: minmax(0, 35rem) minmax(0, 1fr); }
+.text { max-width: 34rem; }
+.text > p { margin-top: 1.1rem; color: var(--dim); font-size: 1.2rem; }
+.facts { margin: 1.9rem 0 0; padding: 0; list-style: none; display: grid; gap: 1.1rem; }
+.facts li { padding-left: 1.15rem; border-left: 3px solid var(--c, var(--line)); }
+.facts b { display: block; font-weight: 600; }
+.facts span { color: var(--dim); }
+
+.pair { padding-top: clamp(4.5rem, 10vw, 8.5rem); display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 3rem clamp(2rem, 5vw, 5rem); align-items: start; }
+.pair img { border: 1px solid var(--line); border-radius: 10px; margin-bottom: 1.75rem; }
+.pair p { margin-top: .75rem; color: var(--dim); max-width: 36rem; }
+.chat { background: var(--panel); border-radius: 10px; padding: 1.25rem; margin-bottom: 1.75rem; display: grid; gap: .8rem; font-size: 1.02rem; }
+.chat .who { color: var(--pink); font-weight: 600; }
+.chat code, .whole { font: inherit; white-space: nowrap; }
+.chat code { color: var(--dim); }
+.chat .card { background: var(--raise); border-radius: 9px; padding: .9rem 1rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.chat .card i { font-style: normal; background: var(--pink); color: var(--on-pink); font-weight: 600; padding: .45rem .95rem; border-radius: 7px; }
+
+.know { margin-top: clamp(5rem, 11vw, 9rem); background: var(--panel); padding-block: clamp(3.5rem, 7vw, 6rem); }
+.know .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.9fr); gap: 2.5rem clamp(2rem, 6vw, 6rem); }
+.know dl { margin: 0; }
+.know dt { font-weight: 600; font-size: 1.2rem; }
+.know dd { margin: .35rem 0 0; color: var(--dim); max-width: 42rem; }
+.know dd + dt { margin-top: 1.75rem; }
+.steps { margin: 1.75rem 0 0; padding: 0; list-style: none; counter-reset: n; display: grid; gap: 1.15rem; }
+.steps li { counter-increment: n; display: grid; grid-template-columns: 2.1rem 1fr; }
+.steps li::before { content: counter(n); color: var(--pink); font-weight: 600; font-size: 1.35rem; line-height: 1.25; }
+.steps .btn { margin-top: 1.75rem; }
+
+.me { background: var(--pink); color: var(--on-pink); padding-block: clamp(3.5rem, 7vw, 6rem); }
+.me .row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 2.5rem clamp(2rem, 6vw, 6rem); }
+.me p { margin-top: 1rem; font-size: 1.2rem; max-width: 30rem; }
+.me ul { margin: 0; padding: 0; list-style: none; }
+.me li { display: flex; align-items: center; gap: 1rem; border-top: 1px solid rgb(42 17 32 / .28); }
+.me li:last-child { border-bottom: 1px solid rgb(42 17 32 / .28); }
+.me li span { width: 7rem; flex: none; }
+.me li a, .me li button { flex: 1; display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 4.1rem; padding: 0; background: none; border: 0; color: inherit; font: 600 1.4rem/1.2 Barlow, "Segoe UI", sans-serif; text-align: left; text-decoration: none; cursor: pointer; }
+.me li small { font-weight: 500; font-size: 1rem; }
+.me li a:hover, .me li button:hover { color: #000; text-decoration: underline; text-decoration-thickness: 2px; }
+.me :focus-visible { outline-color: var(--on-pink); }
+
+footer { padding-block: 2rem 3rem; color: var(--dim); font-size: 1rem; }
+footer .row { display: flex; flex-wrap: wrap; gap: .5rem 2rem; }
+
+@media (max-width: 60rem) {
+  .hero, .miss, .maps, .pair, .know .row, .me .row { grid-template-columns: minmax(0, 1fr); }
+  .hero { align-items: start; }
+  .maps .shot { order: 2; }
+  .shot { max-width: min(33rem, 100%); }
+}
+@media (max-width: 45rem) {
+  .top a:not(.name, [href="#contact"]) { display: none; }
+  .scroll { border-radius: 0; }
+  .screen { width: 54rem; }
+  .ctl .hold { margin-left: 0; }
+  .me li { display: block; padding-block: .8rem; }
+  .me li a, .me li button { min-height: 2.6rem; width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .shade, .over, .keys kbd { transition: none; }
+}
+</style>
+</head>
+<body>
+
+<header class="row top">
+  <a class="name" href="#"><img src="site/icon.png" alt="" width="34" height="34">osu! HUD</a>
+  <a href="#know">Before you install</a>
+  <a href="#contact">Contact</a>
+  <a href="https://github.com/des1dia/osu-hud">GitHub</a>
+</header>
+
+<main>
+<section class="row hero">
+  <h1><span>See why you missed.</span> <span>Know what to play next.</span></h1>
+  <div>
+    <p>osu! HUD is a free overlay and launcher for osu!stable on Windows. The code is open.</p>
+    <div class="go">
+      <a class="btn main" href="https://github.com/des1dia/osu-hud/releases/latest/download/osu-HUD.zip">Download for Windows</a>
+      <a class="btn calm" href="https://github.com/des1dia/osu-hud">View the code</a>
+    </div>
+    <small id="ver"></small>
+  </div>
+</section>
+
+<div class="row ctl">
+  <button class="keys" id="keys" type="button" aria-pressed="false"><kbd>Shift</kbd><kbd>Tab</kbd><span id="what">Open the overlay</span></button>
+  <p>The same keys work in the game. During a play only the pp counter stays.</p>
+  <button class="hold" id="hold" type="button" hidden>Pause the clip</button>
+</div>
+<section class="stage" aria-label="The overlay over a play">
+  <div class="scroll" id="scroll" tabindex="-1">
+    <div class="screen" id="screen">
+      <video id="play" src="site/play.mp4" poster="site/poster.webp" muted loop playsinline preload="metadata" aria-label="A play recorded with osu! HUD"></video>
+      <div class="pp" aria-hidden="true"><p><b id="pp">168</b><i>pp</i></p><div><span>100.00%</span><span style="color:var(--green)">0</span><span style="color:var(--amber)">0</span><span style="color:var(--red)">0x</span></div></div>
+      <div class="shade"></div>
+      <img class="over" src="site/overlay-open.webp" width="2400" height="1350" alt="The open overlay: skills of the player, the session, the last play with its misses, maps to play next and the pp counter">
+    </div>
+  </div>
+</section>
+
+<section class="row part miss">
+  <div class="text">
+    <h2>Every miss has a reason</h2>
+    <p>Finish a map and open Last play. The line shows the whole map, and every mistake says what happened.</p>
+    <ul class="facts">
+      <li style="--c:var(--red)"><b>Missed by 53 px, 11 ms late</b><span>You see if it was aim, timing or a key you did not press.</span></li>
+      <li style="--c:var(--pink)"><b>Click it, and the replay opens at that second</b><span>Slow it down to 10%, step frame by frame, or save it as a video.</span></li>
+      <li style="--c:var(--amber)"><b>Practice loops that part</b><span>A short map at 75, 90 and 100% speed.</span></li>
+    </ul>
+  </div>
+  <img class="shot" src="site/last-play.webp" width="924" height="1284" loading="lazy" alt="Last play: 97.45% with 6 misses on a line, and a list with the time and the cause of every miss">
+</section>
+
+<section class="row part maps">
+  <img class="shot" src="site/maps-panel.webp" width="1124" height="1284" loading="lazy" alt="Maps: a training list for accuracy with a warm-up and harder maps, each with labels, pp and a Play button">
+  <div class="text">
+    <h2>Maps for the skill you lack</h2>
+    <p>The HUD compares your best plays of each kind: aim, speed, stamina, accuracy, high and low AR. Then it picks maps at your level that train the weakest one.</p>
+    <ul class="facts">
+      <li><b>A list for one goal</b><span>Training, weak spots, pp farm, warm-up or a challenge.</span></li>
+      <li><b>Labels on every map</b><span>Streams, Tech, Precision and more, and why the map was picked.</span></li>
+      <li><b>Maps you forgot</b><span>Nostalgia finds what you have not played for months or years.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section class="row pair">
+  <div>
+    <img src="site/trainer.webp" width="1180" height="720" loading="lazy" alt="Trainer: sliders for speed, AR, OD, CS and HP, with the new star rating and pp">
+    <h3>Change a map before you play it</h3>
+    <p>Trainer makes a copy with another speed, AR, OD, CS and HP. Autoplay shows the map first, with its hardest places marked. The copies are unranked.</p>
+  </div>
+  <div>
+    <div class="chat" aria-hidden="true">
+      <div><span class="who">mirelle_fan</span> Replay: Copper Sky [Extra], 99.01%, 6 misses <code>#osu-hud/am3k…</code></div>
+      <div class="card"><span>Copper Sky [Extra]</span><i>Download</i></div>
+    </div>
+    <h3>Send a replay to a friend</h3>
+    <p>Two clicks after a play, failed ones too. Your friend gets a code in the osu! chat, and their HUD turns it into a Download button. It waits for 14 days, encrypted.</p>
+  </div>
+</section>
+
+<section class="know" id="know">
+  <div class="row">
+    <div>
+      <h2>Before you install</h2>
+      <ol class="steps">
+        <li>Unpack the archive into a normal folder, not into Program Files.</li>
+        <li>Run osu-hud.exe and follow the first setup. Sign-in is optional.</li>
+        <li>Press Play. In the game, press Shift&nbsp;+&nbsp;Tab.</li>
+      </ol>
+      <p style="margin-top:2rem"><a class="btn main" href="https://github.com/des1dia/osu-hud/releases/latest/download/osu-HUD.zip">Download for Windows</a></p>
+    </div>
+    <dl>
+      <dt>osu! has not approved this program</dt>
+      <dd>In borderless or windowed mode the HUD is a separate transparent window. In fullscreen mode it attaches to the game, like the Steam overlay does, and the risk is yours.</dd>
+      <dt>It reads the game and never changes it</dt>
+      <dd>The HUD only reads osu! memory. To open a map, it types the map number into the song select search. It never types during a play, and you can turn this off.</dd>
+      <dt>Windows may show a warning</dt>
+      <dd>SmartScreen does not know the program, because it has no paid certificate. You can read the code or build it yourself. Updates install only if they are signed by the author.</dd>
+      <dt>osu!lazer is not supported</dt>
+      <dd>The HUD works with osu!stable on Windows.</dd>
+    </dl>
+  </div>
+</section>
+
+<section class="me" id="contact">
+  <div class="row">
+    <div>
+      <h2>Made by des1dia</h2>
+      <p>Found a bug, or something is hard to understand? Write to me. If you can, attach log.txt from <span class="whole">%APPDATA%\osu-hud-rs</span>.</p>
+    </div>
+    <ul>
+      <li><span>Discord</span><button type="button" id="discord">desid1a <small id="copied">Copy the name</small></button></li>
+      <li><span>Telegram</span><a href="https://t.me/desid1a">@desid1a</a></li>
+      <li><span>osu!</span><a href="https://osu.ppy.sh/users/10764023">des1dia</a></li>
+      <li><span>Bugs</span><a href="https://github.com/des1dia/osu-hud/issues">GitHub Issues</a></li>
+    </ul>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="row">
+    <span>MIT license</span>
+    <a href="https://github.com/des1dia/osu-hud/blob/main/CHANGELOG.md">All changes</a>
+    <span>Not affiliated with ppy Pty Ltd. The pictures show made-up maps and players.</span>
+  </div>
+</footer>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const screen = $("screen"), keys = $("keys"), play = $("play"), hold = $("hold");
+  function toggle() {
+    const on = screen.classList.toggle("open");
+    keys.setAttribute("aria-pressed", on);
+    $("what").textContent = on ? "Close the overlay" : "Open the overlay";
+  }
+  keys.addEventListener("click", toggle);
+  // The real keys work too, but only while nothing has the focus: Shift + Tab must still walk back through the page.
+  let seen = true;
+  addEventListener("keydown", (e) => {
+    const free = !document.activeElement || document.activeElement === document.body;
+    if (e.key === "Tab" && e.shiftKey && free && seen && !e.repeat) {
+      e.preventDefault();
+      toggle();
+    }
+  });
+
+  // The clip runs only while it is on the screen, and never for those who asked for less motion.
+  let want = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const run = () => (want && seen ? play.play().catch(() => {}) : play.pause());
+  const name = () => (hold.textContent = want ? "Pause the clip" : "Play the clip");
+  hold.hidden = false;
+  name();
+  hold.addEventListener("click", () => { want = !want; name(); run(); });
+  new IntersectionObserver((l) => { seen = l[0].isIntersecting; run(); }, { threshold: 0.25 }).observe(screen);
+  // pp of the recorded play: second, value
+  const track = [[0, 159], [0.5, 161], [2, 169], [3.5, 181], [5, 189], [5.8, 193]];
+  setInterval(() => {
+    const t = play.currentTime, i = Math.max(1, track.findIndex((p) => p[0] >= t));
+    const [a, b] = [track[i - 1], track[i]];
+    $("pp").textContent = Math.round(a[1] + (b[1] - a[1]) * Math.min(1, (t - a[0]) / (b[0] - a[0])));
+  }, 120);
+
+  $("discord").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText("desid1a");
+      $("copied").textContent = "Copied";
+    } catch {
+      $("copied").textContent = "Add desid1a in Discord";
+    }
+    setTimeout(() => ($("copied").textContent = "Copy the name"), 2500);
+  });
+
+  fetch("https://api.github.com/repos/des1dia/osu-hud/releases/latest").then((r) => (r.ok ? r.json() : null)).then((r) => {
+    const f = r?.assets?.find((a) => a.name === "osu-HUD.zip");
+    if (f) $("ver").textContent = `Version ${r.tag_name.replace(/^v/i, "")}, ${Math.round(f.size / 1048576)} MB`;
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>
