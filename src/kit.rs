@@ -284,3 +284,64 @@ pub fn picks<T: Copy>(ui: &mut Ui, per: usize, h: f32, l: &[(T, Sign, &str, bool
     }
     out
 }
+
+/// A thin slider. A double click brings the usual value back.
+pub fn slim(ui: &mut Ui, v: &mut f32, (a, b): (f32, f32), step: f32, back: Option<f32>, w: f32) -> egui::Response {
+    let (r, mut e) = ui.allocate_exact_size(vec2(w, 22.), Sense::click_and_drag());
+    let (x0, x1) = (r.min.x + 7., r.max.x - 7.);
+    let old = *v;
+    if e.is_pointer_button_down_on()
+        && let Some(q) = e.interact_pointer_pos() {
+            let n = a + (b - a) * ((q.x - x0) / (x1 - x0)).clamp(0., 1.);
+            *v = ((n / step).round() * step).clamp(a, b);
+        }
+    if let Some(n) = back.filter(|_| e.double_clicked()) {
+        *v = n;
+    }
+    if *v != old {
+        e.mark_changed();
+    }
+    let hot = e.hovered() || e.dragged();
+    let (p, y) = (ui.painter(), r.center().y);
+    let x = x0 + (x1 - x0) * ((*v - a) / (b - a)).clamp(0., 1.);
+    let bar = |x0: f32, x1: f32| Rect::from_min_max(pos2(x0 - 2., y - 2.), pos2(x1 + 2., y + 2.));
+    p.rect_filled(bar(x0, x1), 2., c::line());
+    // From zero, if it is inside.
+    let z = if a < 0. && b > 0. { x0 + (x1 - x0) * -a / (b - a) } else { x0 };
+    p.rect_filled(bar(z.min(x), z.max(x)), 2., if hot { c::accent_hi() } else { c::accent() });
+    p.circle_filled(pos2(x, y), if hot { 7. } else { 6. }, c::text());
+    e.on_hover_cursor(CursorIcon::PointingHand)
+}
+/// One setting in a line: the name, a slider and the value.
+pub fn dial(ui: &mut Ui, name: &str, v: &mut f32, range: (f32, f32), step: f32, back: f32, show: impl Fn(f32) -> String) -> bool {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.;
+        let w = ui.available_width();
+        let (r, _) = ui.allocate_exact_size(vec2(w * 0.36, 26.), Sense::hover());
+        cut(ui, name, FontId::proportional(13.5), c::text(), pos2(r.min.x, r.center().y - 9.), r.width());
+        let e = slim(ui, v, range, step, Some(back), w * 0.64 - 54.).on_hover_text("Double click: back to the usual value");
+        let (r, _) = ui.allocate_exact_size(vec2(42., 26.), Sense::hover());
+        ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, show(*v), num(13.5), c::dim());
+        e.changed()
+    })
+    .inner
+}
+/// A small lever.
+pub fn lever(p: &egui::Painter, c: egui::Pos2, on: bool, hot: bool) {
+    let r = Rect::from_center_size(c, vec2(32., 18.));
+    p.rect_filled(r, 9., if on { c::accent() } else if hot { c::line() } else { c::hover() });
+    p.circle_filled(pos2(if on { r.max.x - 9. } else { r.min.x + 9. }, c.y), 6.5, if on { c::on_accent() } else { c::dim() });
+}
+/// One setting that is on or off. The whole line can be clicked.
+pub fn flip(ui: &mut Ui, name: &str, hint: &str, on: &mut bool) -> bool {
+    let (r, e) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
+    cut(ui, name, FontId::proportional(13.5), if *on || e.hovered() { c::text() } else { c::dim() }, pos2(r.min.x, r.center().y - 9.), r.width() - 44.);
+    lever(ui.painter(), pos2(r.max.x - 17., r.center().y), *on, e.hovered());
+    let hit = e.clicked();
+    let e = e.on_hover_cursor(CursorIcon::PointingHand);
+    if !hint.is_empty() {
+        e.on_hover_text(hint);
+    }
+    *on ^= hit;
+    hit
+}

@@ -289,7 +289,7 @@ pub enum Res {
     Miss,
     Break,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct Mark {
     pub t: f64,
     pub obj: usize,

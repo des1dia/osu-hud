@@ -315,6 +315,20 @@ fn to_yuv(rgba: &[u8], w: usize, h: usize, out: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Vertical videos: the largest size too.
+    #[test]
+    fn vertical() {
+        let p = std::env::temp_dir().join(format!("hud-tall-{}.mp4", std::process::id()));
+        for (w, h) in [(1080, 1920), (1440, 2560)] {
+            let mut f = Writer::new(&p, w, h, 60, false, 24).unwrap();
+            for n in 0..3u8 {
+                f.frame(&vec![n * 60; w * h * 4]).unwrap();
+            }
+            f.finish().unwrap();
+            assert!(std::fs::metadata(&p).unwrap().len() > 1000);
+        }
+        std::fs::remove_file(p).unwrap();
+    }
     #[test]
     fn levels() {
         assert_eq!([(1280, 720, 30), (1280, 720, 60), (1920, 1080, 60), (1920, 1080, 120), (2560, 1440, 60), (2560, 1440, 120)].map(|(w, h, f)| level(w, h, f)), [31, 32, 42, 51, 51, 52]);

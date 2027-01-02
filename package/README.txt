@@ -141,15 +141,26 @@ REPLAY KEYS
   N and M        previous and next mistake
   A and B        loop a part
   S              sound on or off. Replays start muted
-  F              full screen
+  H              hide and show all counters
+  F              full screen, or a double click. The controls go away by themselves
   Esc            close
   You can drop an .osr file onto the window.
   Hits are counted again from the map, so a single note may differ from the game.
   The result from the file is always on the "Stats" tab.
 
 
+LOOK OF A REPLAY
+  Replay window, "Look". Every counter can be turned on and off. Drag it on the picture to move it,
+  turn the wheel over it to change its size, press the cross to hide it. "All", "Main" and "Nothing"
+  are ready sets. The screen, the wide and the vertical video have their own sets.
+    Trails of key presses        every press runs away from its key
+    Explain every mistake        where you clicked and how late, in the video too
+    Numbers of the skin          accuracy, combo and pp with the digits of your skin
+
+
 VIDEO
   Replay window, "Video", "Export to MP4". The file goes to Videos\osu! HUD.
+    Shape         wide, or vertical for phones
     Size          720p, 1080p or 1440p
     Frames        30, 60 or 120 a second. Most sites show at most 60
     Quality       Best, or Small file for chats

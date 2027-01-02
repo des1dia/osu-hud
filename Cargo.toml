@@ -1,6 +1,6 @@
 [package]
 name = "osu-hud"
-version = "8.6.1"
+version = "8.7.0"
 edition = "2024"
 description = "Overlay and launcher for osu!stable"
 license = "MIT"

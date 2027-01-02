@@ -23,6 +23,7 @@ mod info;
 mod keys;
 mod launcher;
 mod library;
+mod look;
 mod maps;
 mod mem;
 mod mods;

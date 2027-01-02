@@ -930,12 +930,13 @@ fn tabs_with<T: PartialEq + Copy>(ui: &mut Ui, v: &mut T, l: &[(T, &str)], dot: 
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::hover());
     let w = (r.width() / l.len() as f32).min(150.);
     ui.painter().hline(r.x_range(), r.max.y, Stroke::new(1., c::line()));
+    // All names have one size, the one that the longest needs.
+    let long = l.iter().map(|(_, t)| ui.painter().layout_no_wrap((*t).to_owned(), bold(14.), c::text()).size().x).fold(1f32, f32::max);
+    let size = 14. * ((w - 8.) / long).min(1.);
     for (i, (k, t)) in l.iter().enumerate() {
         let b = Rect::from_min_size(r.min + vec2(w * i as f32, 0.), vec2(w, 30.));
         let e = ui.interact(b, ui.id().with(("tab", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let on = *v == *k;
-        let g = ui.painter().layout_no_wrap((*t).to_owned(), bold(14.), c::text());
-        let size = 14. * ((w - 10.) / g.size().x).min(1.);
         let q = ui.painter().text(b.center(), Align2::CENTER_CENTER, t, bold(size), if on || e.hovered() { c::text() } else { c::dim() });
         if dot == Some(*k) {
             ui.painter().circle_filled(q.right_top() + vec2(5., 4.), 3.5, c::accent());

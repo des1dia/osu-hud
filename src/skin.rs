@@ -44,6 +44,8 @@ pub struct Skin {
     pub track: Option<[u8; 3]>,
     pub overlay_above: bool,
     pub overlap: f32,
+    /// The same for the numbers of the score and of the combo.
+    pub tight: [f32; 2],
     pub spin: Spin,
     /// The tint of the background of an old spinner.
     pub spin_back: [u8; 3],
@@ -119,7 +121,7 @@ fn spare(name: &str) -> Option<(ColorImage, Vec2)> {
 impl Skin {
     pub fn load(dir: Option<PathBuf>, map: Option<PathBuf>) -> Self {
         let mut s = Self { border: [255; 3], overlay_above: true, overlap: -2., spin_back: [100; 3], dir, map, ..Default::default() };
-        let mut prefix = "default".to_owned();
+        let (mut prefix, mut score, mut count) = ("default".to_owned(), "score".to_owned(), "score".to_owned());
         if let Some(d) = s.dir.clone() {
             let ini = fs::read(d.join("skin.ini")).map(|b| String::from_utf8_lossy(&b).into_owned()).ok();
             // Without the file the newest version counts, without the line in it the first one.
@@ -130,6 +132,10 @@ impl Skin {
                 let v = v.trim();
                 match k.trim().to_ascii_lowercase().as_str() {
                     "hitcircleprefix" => prefix = v.replace('\\', "/"),
+                    "scoreprefix" => score = v.replace('\\', "/"),
+                    "comboprefix" => count = v.replace('\\', "/"),
+                    "scoreoverlap" => s.tight[0] = v.parse().unwrap_or(0.),
+                    "combooverlap" => s.tight[1] = v.parse().unwrap_or(0.),
                     "hitcircleoverlap" => s.overlap = v.parse().unwrap_or(-2.),
                     "hitcircleoverlayabovenumber" | "hitcircleoverlayabovenumer" => s.overlay_above = v != "0",
                     "sliderborder" => s.border = rgb(v).unwrap_or([255; 3]),
@@ -166,6 +172,15 @@ impl Skin {
                 }
             }
         }
+        // Numbers of the score and the combo. A set with a missing digit is of no use.
+        if let Some(d) = s.dir.clone() {
+            for (k, name) in [("s", &score), ("c", &count)] {
+                let l: Vec<_> = ('0'..='9').map(|c| (c, c.to_string())).chain([('.', "dot".into()), ('%', "percent".into()), ('x', "x".into())]).filter_map(|(c, n)| Some((c, read(&d, &format!("{name}-{n}"))?))).collect();
+                if l.iter().filter(|x| x.0.is_ascii_digit()).count() == 10 {
+                    s.img.extend(l.into_iter().map(|(c, i)| (format!("{k}{c}"), i)));
+                }
+            }
+        }
         // An overlay from another set looks wrong on this circle, so both are taken from one place.
         if !s.img.contains_key("hitcircle") {
             s.img.remove("hitcircleoverlay");
@@ -192,6 +207,10 @@ impl Skin {
             self.tex.insert(name.into(), (t, size));
         }
         self.tex.get(name).cloned()
+    }
+    /// Numbers drawn with pictures of the skin. `kind`: 's' of the score, 'c' of the combo.
+    pub fn digits(&mut self, ctx: &Context, kind: char, t: &str) -> Option<Vec<(TextureHandle, Vec2)>> {
+        t.chars().map(|c| self.tex(ctx, &format!("{kind}{c}"))).collect()
     }
     fn file(dir: &Path, name: &str) -> Option<Arc<Sample>> {
         for e in ["", ".wav", ".ogg", ".mp3"] {

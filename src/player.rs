@@ -28,14 +28,13 @@ pub struct Prefs {
     pub offset: f32,
     pub trail: bool,
     pub path: bool,
-    pub keys: bool,
-    pub bar: bool,
+    pub look: crate::look::Look,
     pub map_colors: bool,
     pub no_map_sounds: bool,
 }
 impl Default for Prefs {
     fn default() -> Self {
-        Self { player: 1., muted: true, master: 0.3, music: 1., effects: 1., shuffle: false, repeat: false, last: String::new(), skin: String::new(), cursor: 1., dim: 0.8, offset: 0., trail: true, path: false, keys: true, bar: true, map_colors: true, no_map_sounds: false }
+        Self { player: 1., muted: true, master: 0.3, music: 1., effects: 1., shuffle: false, repeat: false, last: String::new(), skin: String::new(), cursor: 1., dim: 0.8, offset: 0., trail: true, path: false, look: Default::default(), map_colors: true, no_map_sounds: false }
     }
 }
 impl Prefs {
@@ -45,6 +44,11 @@ impl Prefs {
         if old.is_object() && old.get("muted").is_none() && (p.master, p.music, p.effects) == (1., 1., 1.) {
             p.master = Self::default().master;
         }
+        if old.is_object() && old.get("look").is_none() {
+            let on = |k: &str| old[k].as_bool().unwrap_or(true);
+            p.look.old(on("keys"), on("bar"));
+        }
+        p.look.fix();
         p
     }
     pub fn save(&self) {

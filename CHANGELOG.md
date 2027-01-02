@@ -1,5 +1,18 @@
 # Changelog
 
+## 8.7.0
+
+### Added
+- **You choose what is on a replay.** Tab **Look**: turn every counter on or off, drag it on the picture, change its size with the wheel. Three ready sets: All, Main, Nothing. The screen, the wide video and the vertical video each have their own set.
+- **Clean picture.** `H` hides all counters at once. In full screen the controls and the mouse pointer go away by themselves.
+- **Vertical video**, 9:16, for phones. Tab Video shows the picture exactly as it will be in the file.
+- New on the picture: map and player, UR, health, trails of key presses, "Explain every mistake" (in the video too), numbers of your skin for accuracy, combo and pp.
+- Mistakes: filters by kind and Practice on every mistake.
+
+### Changed
+- New look of the replay viewer: counters, keys, hit timing, time line, buttons, side panel. Mistakes have their own strip under the graph, and the flags A and B can be dragged.
+- Sound settings have their own tab. A double click on a slider brings the usual value back.
+
 ## 8.6.1
 
 ### Fixed

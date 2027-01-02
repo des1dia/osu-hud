@@ -12,7 +12,10 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Opts {
+    /// The shorter side.
     pub h: usize,
+    /// For phones: higher than wide.
+    pub tall: bool,
     pub fps: u32,
     pub best: bool,
     /// Fast moves are drawn several times in a frame and mixed. At 60 frames per second the cursor looks even then.
@@ -23,7 +26,7 @@ pub struct Opts {
 }
 impl Default for Opts {
     fn default() -> Self {
-        Self { h: 1080, fps: 60, best: true, blur: true, sound: true, speed: 1., range: None }
+        Self { h: 1080, tall: false, fps: 60, best: true, blur: true, sound: true, speed: 1., range: None }
     }
 }
 impl Opts {
@@ -99,7 +102,9 @@ fn run(s: Source, o: Opts, j: &Job) -> anyhow::Result<PathBuf> {
     use eframe::{egui, egui_glow, glow::{self, HasContext}};
     use std::sync::{atomic::Ordering::Relaxed, mpsc};
 
-    let (w, h) = (o.h * 16 / 9, o.h);
+    let long = o.h * 16 / 9;
+    let (w, h) = if o.tall { (o.h, long) } else { (long, o.h) };
+    let view_size = if o.tall { egui::vec2(720., 1280.) } else { egui::vec2(1280., 720.) };
     let gl = Arc::new(gl::Window::new().context("cannot start OpenGL")?);
     let g = gl.gl.clone();
     let mut painter = egui_glow::Painter::new(g.clone(), "", None, false).map_err(|e| anyhow!("OpenGL: {e}"))?;
@@ -142,16 +147,16 @@ fn run(s: Source, o: Opts, j: &Job) -> anyhow::Result<PathBuf> {
             }
             f.finish()
         });
-        let ppp = h as f32 / 720.;
+        let ppp = o.h as f32 / 720.;
         for n in 0..total {
             if j.stop.load(Relaxed) {
                 break;
             }
             let at = a + step * n as f64;
-            let count = if mix.is_some() { times(v.far(at, at + step) * ppp) } else { 1 };
+            let count = if mix.is_some() { times(v.far(at, at + step, o.tall) * ppp) } else { 1 };
             for i in 0..count {
                 let part = i as f64 / count as f64 * OPEN;
-                let mut raw = egui::RawInput { time: Some((n as f64 + part) / o.fps as f64), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 720.))), max_texture_side: Some(painter.max_texture_side()), ..Default::default() };
+                let mut raw = egui::RawInput { time: Some((n as f64 + part) / o.fps as f64), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, view_size)), max_texture_side: Some(painter.max_texture_side()), ..Default::default() };
                 raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
                 let f = ctx.run_ui(raw, |ui| v.shot(ui, at + step * part, &p));
                 let prims = ctx.tessellate(f.shapes, f.pixels_per_point);
@@ -322,7 +327,7 @@ mod tests {
         use eframe::egui;
         use std::io::Write;
         let Some(map) = std::env::var_os("HUD_FILM") else { return };
-        let (w, h, fps, count) = (1280usize, 720usize, 60, 300);
+        let (w, h, fps, count) = if std::env::var_os("HUD_TALL").is_some() { (720usize, 1280usize, 60, 300) } else { (1280, 720, 60, 300) };
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let p = crate::player::Prefs { dim: std::env::var("HUD_DIM").map_or(0.6, |d| d.parse().unwrap()), skin: std::env::var("HUD_SKIN").unwrap_or_default(), ..Default::default() };
@@ -335,7 +340,7 @@ mod tests {
         let mut soft = notice::Soft::default();
         let mut f = std::io::BufWriter::new(std::fs::File::create("/tmp/film.rgba").unwrap());
         for n in 0..count {
-            let mut raw = egui::RawInput { time: Some(n as f64 / fps as f64), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 720.))), ..Default::default() };
+            let mut raw = egui::RawInput { time: Some(n as f64 / fps as f64), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))), ..Default::default() };
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.);
             let o = ctx.run_ui(raw, |ui| v.shot(ui, a + step * n as f64, &p));
             o.textures_delta.set.iter().for_each(|(i, d)| soft.load(*i, d));

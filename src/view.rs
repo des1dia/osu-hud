@@ -5,12 +5,15 @@ use crate::{
     images,
     export::{self, Opts},
     judge::{self, Judged, Kind, Map, Mark, Point, Res},
+    kit::{but, dial, flip, foot, group, picks, slim, tiles},
+    look::{self, Part, Preset, Scene},
     mods,
-    osr::{self, Frame, Head, K1, K2, M1, M2},
+    osr::{self, Frame, Head, K1, M1},
     player::Prefs,
+    signs::{Sign, sign},
     skin::{self, Skin, Spin},
     theme::*,
-    ui::{clock, cut, seg, stats},
+    ui::{clock, cut, line, seg, tabs},
 };
 use anyhow::{Context as _, Result};
 use eframe::egui::{self, Align2, Color32, ColorImage, FontId, Key, Mesh, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2};
@@ -154,8 +157,16 @@ fn pp_curve(raw: &[u8], h: &Head, j: &Judged) -> Vec<(f64, f32)> {
 enum Tab {
     Errors,
     Stats,
-    Setup,
+    Look,
+    Sound,
     Video,
+}
+/// Which picture is being set up.
+#[derive(Clone, Copy, PartialEq)]
+enum Shot {
+    Screen,
+    Wide,
+    Tall,
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Graph {
@@ -173,8 +184,17 @@ pub struct View {
     speed: f64,
     tab: Tab,
     graph: Graph,
-    breaks: bool,
+    /// Only mistakes of this kind, see `kind`. 0: all.
+    only: usize,
     full: bool,
+    holds: [Vec<(f64, f64)>; 4],
+    /// H: nothing but the game.
+    bare: bool,
+    place: Shot,
+    /// The picture on the screen is the one of the video: no hints that the file will not have.
+    exact: bool,
+    /// When the mouse moved the last time. In full screen the controls go away without it.
+    moved: f64,
     ab: (Option<f64>, Option<f64>),
     drag: Option<bool>,
     used: Prefs,
@@ -205,12 +225,18 @@ fn res_color(r: Res) -> Color32 {
     }
 }
 
+/// Kinds of mistakes, by `View::kind`.
+const KINDS: [(Sign, &str); 6] = [(Sign::Target, "All"), (Sign::Aim, "Aim"), (Sign::Clock, "Timing"), (Sign::Stream, "Sliders"), (Sign::Keys, "Taps"), (Sign::Refresh, "Spinners")];
+const SIDE: f32 = 334.;
+const DECK: f32 = 118.;
+
 impl View {
     pub fn new(ctx: &egui::Context, l: Loaded, audio: Audio, osu: PathBuf, p: &Prefs) -> Self {
         let longest = l.map.objs.iter().map(|o| o.end() - o.t).fold(0., f64::max) + 1000.;
         audio.load(Slot::Replay, Some(l.track.clone()));
-        let mut v = Self { bg: l.bg.clone().map(|b| ctx.load_texture("replay-bg", b, TextureOptions::LINEAR)), skins: skin::list(&osu), l, audio, osu, bodies: HashMap::new(), speed: 1., tab: Tab::Errors, graph: Graph::Hard, breaks: true, full: false, ab: (None, None), drag: None, used: p.clone(), longest, clock: None, video: Opts::default(), focus: None, reveal: false, auto: false, tour: None, go: 0, diffs: vec![], want: None, drilled: None };
+        let mut v = Self { bg: l.bg.clone().map(|b| ctx.load_texture("replay-bg", b, TextureOptions::LINEAR)), skins: skin::list(&osu), l, audio, osu, bodies: HashMap::new(), speed: 1., tab: Tab::Errors, graph: Graph::Hard, only: 0, full: false, holds: Default::default(), bare: false, place: Shot::Screen, exact: false, moved: 0., ab: (None, None), drag: None, used: p.clone(), longest, clock: None, video: Opts::default(), focus: None, reveal: false, auto: false, tour: None, go: 0, diffs: vec![], want: None, drilled: None };
         v.l.bg = None;
+        v.holds = look::holds(&v.l.frames);
         v.sounds(p);
         v.apply_speed();
         v.volume(p);
@@ -294,10 +320,10 @@ impl View {
         self.seek(from);
         self.l.map.rate() * self.speed
     }
-    /// How far the cursor goes between two moments, in points of a 1280×720 picture.
+    /// How far the cursor goes between two moments, in points of the picture: 720 of them are its shorter side.
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn far(&self, a: f64, b: f64) -> f32 {
-        osr::cursor(&self.l.frames, a).0.distance(osr::cursor(&self.l.frames, b).0) * 720. / 470.
+    pub fn far(&self, a: f64, b: f64, tall: bool) -> f32 {
+        osr::cursor(&self.l.frames, a).0.distance(osr::cursor(&self.l.frames, b).0) * if tall { 720. / 600. } else { 720. / 470. }
     }
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn wait_track(&self, stop: &std::sync::atomic::AtomicBool) {
@@ -309,15 +335,10 @@ impl View {
     pub fn shot(&mut self, ui: &mut Ui, t: f64, p: &Prefs) {
         self.clock = Some(t);
         let r = ui.ctx().content_rect();
-        self.field(ui, r, p);
-        let q = ui.painter();
-        q.text(r.min + vec2(18., 12.), Align2::LEFT_TOP, &self.l.title, bold(19.), c::text());
-        let m = mods::name(self.l.head.mods);
-        q.text(r.min + vec2(18., 38.), Align2::LEFT_TOP, format!("[{}]  {}{}", self.l.version, self.l.head.player, if m.is_empty() { m } else { format!("  +{m}") }), FontId::proportional(14.), c::dim());
-        let k = ((t - self.l.start) / (self.l.end - self.l.start)).clamp(0., 1.) as f32;
-        q.rect_filled(Rect::from_min_max(pos2(r.min.x, r.max.y - 3.), pos2(r.min.x + r.width() * k, r.max.y)), 0., c::accent());
+        let scene = if r.height() > r.width() { &p.look.tall } else { &p.look.wide };
+        _ = self.field(ui, r, p, scene);
     }
-    fn record(&mut self, ui: &mut Ui, p: &Prefs) {
+    fn record(&mut self, ui: &mut Ui, p: &mut Prefs) {
         use std::sync::atomic::Ordering::Relaxed;
         if let Some(j) = export::current() {
             let end = j.end.lock().clone();
@@ -359,12 +380,15 @@ impl View {
         }
         let o = &mut self.video;
         // One line for each choice: the button below must be in sight without scrolling.
-        crate::ui::line(ui, "Size", 62., &mut o.h, &[(720, "720p"), (1080, "1080p"), (1440, "1440p")]);
-        crate::ui::line(ui, "Frames", 62., &mut o.fps, &[(30, "30"), (60, "60"), (120, "120")]);
-        crate::ui::line(ui, "Quality", 62., &mut o.best, &[(false, "Small file"), (true, "Best")]);
+        line(ui, "Shape", 62., &mut o.tall, &[(false, "Wide"), (true, "Vertical")]);
+        let s = if o.tall { &mut p.look.tall } else { &mut p.look.wide };
+        presets(ui, s, false);
+        line(ui, "Size", 62., &mut o.h, &[(720, "720p"), (1080, "1080p"), (1440, "1440p")]);
+        line(ui, "Frames", 62., &mut o.fps, &[(30, "30"), (60, "60"), (120, "120")]);
+        line(ui, "Quality", 62., &mut o.best, &[(false, "Small file"), (true, "Best")]);
         let ab = self.ab.0.zip(self.ab.1).filter(|(a, b)| b > &(a + 200.));
         let mut part = o.range.is_some() && ab.is_some();
-        ui.add_enabled_ui(ab.is_some(), |ui| crate::ui::line(ui, "Part", 62., &mut part, &[(false, "Whole map"), (true, "A–B loop")])).response.on_disabled_hover_text("To cut a clip, set A and B on the timeline");
+        ui.add_enabled_ui(ab.is_some(), |ui| line(ui, "Part", 62., &mut part, &[(false, "Whole map"), (true, "A–B loop")])).response.on_disabled_hover_text("To cut a clip, set A and B on the timeline");
         o.range = ab.filter(|_| part);
         ui.add_space(4.);
         ui.horizontal(|ui| {
@@ -383,9 +407,9 @@ impl View {
         let secs = ((b - a) / 1000. / self.l.map.rate() / o.speed) as f32;
         ui.add_space(6.);
         ui.label(format!("{}, about {:.0} MB", clock(secs), o.size(secs)));
-        ui.label(RichText::new("Skin, cursor, dim and overlays are taken from Settings.").color(c::dim()));
+        ui.label(RichText::new("The picture on the left is the video. Drag the counters to move them, more is in Look.").font(FontId::proportional(13.)).color(c::dim()));
         ui.add_space(6.);
-        if crate::ui::main_button(ui, "Export to MP4", true) {
+        if foot(ui, &[but(Sign::Save, "Export to MP4").main()]).is_some() {
             let m = mods::name(self.l.head.mods);
             let name = format!("{} - {} [{}]{}", self.l.head.player, self.l.title, self.l.version, if m.is_empty() { m } else { format!(" +{m}") });
             let c = ui.ctx().clone();
@@ -393,7 +417,17 @@ impl View {
         }
     }
     fn errors(&self) -> impl Iterator<Item = &Mark> {
-        self.l.j.marks.iter().filter(|m| m.res == Res::Miss || (self.breaks && m.res == Res::Break))
+        self.l.j.marks.iter().filter(|m| matches!(m.res, Res::Miss | Res::Break) && (self.only == 0 || self.kind(m) == self.only))
+    }
+    /// A number in `KINDS`.
+    fn kind(&self, m: &Mark) -> usize {
+        match judge::why(&self.l.map, &self.l.j, m) {
+            judge::Why::Aim(..) => 1,
+            judge::Why::Time(_) => 2,
+            judge::Why::Drop => 3,
+            judge::Why::Taken | judge::Why::Idle => 4,
+            judge::Why::Spin => 5,
+        }
     }
     fn jump(&mut self, dir: i32) {
         let lead = 1200. * self.speed * self.l.map.rate();
@@ -480,11 +514,14 @@ impl View {
         if hit(Key::B) {
             (self.ab.1, self.auto) = (Some(self.now()), false);
         }
-        if hit(Key::F) || hit(Key::F11) {
-            self.full = !self.full;
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.full));
+        if hit(Key::H) {
+            self.bare ^= true;
         }
-        if hit(Key::Escape) {
+        if hit(Key::F) || hit(Key::F11) {
+            self.screen(ui.ctx());
+        }
+        // The first Escape closes an open list.
+        if hit(Key::Escape) && !egui::Popup::is_any_open(ui.ctx()) {
             if self.full {
                 self.full = false;
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -533,31 +570,110 @@ impl View {
             ui.ctx().request_repaint();
         }
         let r = ui.max_rect();
-        let bottom = Rect::from_min_max(pos2(r.min.x, r.max.y - 138.), r.max);
-        let side = if self.full { 0. } else { 322. };
-        let field = Rect::from_min_max(r.min, pos2(r.max.x - side, bottom.min.y));
-        self.field(ui, field, p);
-        if !self.full {
+        let side = if self.full { 0. } else { SIDE };
+        let bottom = Rect::from_min_max(pos2(r.min.x, r.max.y - DECK), r.max);
+        let field = if self.full { r } else { Rect::from_min_max(r.min, pos2(r.max.x - side, bottom.min.y)) };
+        let shot = match self.tab {
+            _ if self.full => Shot::Screen,
+            Tab::Look => self.place,
+            Tab::Video if self.video.tall => Shot::Tall,
+            Tab::Video => Shot::Wide,
+            _ => Shot::Screen,
+        };
+        self.exact = shot != Shot::Screen;
+        // The video is shown in its own shape, exactly as it will be written.
+        let ratio = match shot {
+            Shot::Screen => None,
+            Shot::Wide => Some(16. / 9.),
+            Shot::Tall => Some(9. / 16.),
+        };
+        let stage = ratio.map_or(field, |k: f32| {
+            let b = field.shrink(12.);
+            let w = b.width().min(b.height() * k);
+            Rect::from_center_size(b.center(), vec2(w, w / k))
+        });
+        if stage != field {
+            ui.painter().rect_filled(field, 0., c::ink());
+        }
+        let mut look = match shot {
+            Shot::Screen => p.look.screen.clone(),
+            Shot::Wide => p.look.wide.clone(),
+            Shot::Tall => p.look.tall.clone(),
+        };
+        let boxes = if self.bare && shot == Shot::Screen {
+            let mut none = look.clone();
+            none.preset(Preset::Clean, true);
+            self.field(ui, stage, p, &none)
+        } else {
+            self.field(ui, stage, p, &look)
+        };
+        if !self.full && matches!(self.tab, Tab::Look | Tab::Video) {
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(stage).id_salt("edit"));
+            c.set_clip_rect(stage);
+            look::edit(&mut c, stage, &mut look, &boxes);
+            *match shot {
+                Shot::Screen => &mut p.look.screen,
+                Shot::Wide => &mut p.look.wide,
+                Shot::Tall => &mut p.look.tall,
+            } = look;
+        }
+        if self.full {
+            close |= self.float(ui, r, bottom, p);
+        } else {
             let s = Rect::from_min_max(pos2(field.max.x, r.min.y), pos2(r.max.x, bottom.min.y));
             ui.painter().rect_filled(s, 0., c::rail());
-            ui.scope_builder(egui::UiBuilder::new().max_rect(s.shrink2(vec2(14., 12.))), |ui| self.side(ui, p));
+            ui.painter().rect_filled(bottom, 0., c::rail());
+            ui.scope_builder(egui::UiBuilder::new().max_rect(s.shrink2(vec2(14., 12.))), |ui| close |= self.side(ui, p));
+            self.deck(ui, bottom, p);
         }
-        ui.painter().rect_filled(bottom, 0., c::rail());
-        self.timeline(ui, Rect::from_min_max(bottom.min + vec2(16., 8.), pos2(bottom.max.x - 16., bottom.min.y + 78.)));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(bottom.min.x + 16., bottom.min.y + 88.), bottom.max - vec2(16., 8.))), |ui| self.controls(ui, p));
         self.banner(ui, field);
-        let b = Rect::from_min_size(field.min + vec2(14., 12.), vec2(84., 30.));
-        close |= ui.put(b, egui::Button::new("‹  Back")).clicked();
         self.sync(ui, p);
         if close && self.full {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
         close
     }
+    /// The controls in full screen: they come with the mouse and go away after it.
+    fn float(&mut self, ui: &mut Ui, r: Rect, bottom: Rect, p: &mut Prefs) -> bool {
+        let (now, moves, at) = ui.input(|i| (i.time, i.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_))) || i.pointer.any_down(), i.pointer.hover_pos()));
+        if moves {
+            self.moved = now;
+        }
+        let over = at.is_some_and(|q| bottom.contains(q)) || egui::Popup::is_any_open(ui.ctx());
+        let on = over || now - self.moved < 1.6;
+        let a = ui.ctx().animate_bool_with_time(ui.id().with("float"), on, 0.18);
+        if a <= 0.01 {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            return false;
+        }
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        let mut close = false;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+            ui.multiply_opacity(a);
+            let mut m = Mesh::default();
+            for (x, y, k) in [(r.min.x, bottom.min.y - 46., 0.), (r.max.x, bottom.min.y - 46., 0.), (r.max.x, bottom.min.y, 0.96), (r.min.x, bottom.min.y, 0.96)] {
+                m.colored_vertex(pos2(x, y), alpha(c::ink(), k * a));
+            }
+            m.add_triangle(0, 1, 2);
+            m.add_triangle(0, 2, 3);
+            ui.painter().add(Shape::mesh(m));
+            // Counters under the buttons would be a mess.
+            ui.painter().rect_filled(bottom, 0., alpha(c::rail(), 0.96));
+            // A click between the buttons must not pause the replay.
+            ui.interact(bottom, ui.id().with("deck"), Sense::click());
+            self.deck(ui, bottom, p);
+            if self.tour.is_none() {
+                let b = Rect::from_min_size(r.min + vec2(16., 14.), vec2(38., 38.));
+                ui.painter().rect_filled(b, 10., alpha(c::ink(), 0.8));
+                close = tool(ui, b, Icon::Leave, c::text(), "Back (Esc)");
+            }
+        });
+        close
+    }
 
     fn banner(&mut self, ui: &mut Ui, field: Rect) {
         let Some((title, i, n)) = self.tour.clone() else { return };
-        let r = Rect::from_min_max(field.min + vec2(112., 10.), pos2(field.max.x - 118., field.min.y + 62.));
+        let r = Rect::from_min_max(field.min + vec2(14., 10.), pos2(field.max.x - 168., field.min.y + 62.));
         ui.interact(r, ui.id().with("banner"), Sense::click());
         ui.painter().rect_filled(r, 9., alpha(c::panel(), 0.96));
         let w = r.width() - 214.;
@@ -576,13 +692,21 @@ impl View {
         }
     }
     fn spot(&self) -> Option<(f64, Pos2)> {
-        let m = &self.l.j.marks[self.focus?];
-        let o = &self.l.map.objs[m.obj];
-        Some(if matches!(judge::why(&self.l.map, &self.l.j, m), judge::Why::Drop | judge::Why::Spin) { (m.t, m.pos) } else { (o.t, o.pos) })
+        Some(self.place_of(&self.l.j.marks[self.focus?]))
     }
-    fn point(&self, p: &Painter, r: Rect, t: f64, k: f32, at: impl Fn(Pos2) -> Pos2) {
-        let Some(m) = self.focus.map(|i| &self.l.j.marks[i]) else { return };
-        let Some((mt, pos)) = self.spot() else { return };
+    fn place_of(&self, m: &Mark) -> (f64, Pos2) {
+        let o = &self.l.map.objs[m.obj];
+        if matches!(judge::why(&self.l.map, &self.l.j, m), judge::Why::Drop | judge::Why::Spin) { (m.t, m.pos) } else { (o.t, o.pos) }
+    }
+    fn point(&self, p: &Painter, r: Rect, t: f64, k: f32, every: bool, at: impl Fn(Pos2) -> Pos2) {
+        let chosen = self.focus.filter(|_| self.clock.is_none() && !self.exact).map(|i| &self.l.j.marks[i]);
+        // The last mistake that has just happened.
+        let near = || {
+            let n = self.l.j.marks.partition_point(|m| m.t <= t);
+            self.l.j.marks[..n].iter().rev().take_while(|m| t - m.t < 2500.).find(|m| matches!(m.res, Res::Miss | Res::Break))
+        };
+        let Some(m) = chosen.or_else(|| near().filter(|_| every)) else { return };
+        let (mt, pos) = self.place_of(m);
         let rate = self.l.map.rate();
         let left = (mt - t) / rate;
         if !(-1800.0..2500.).contains(&left) {
@@ -599,26 +723,40 @@ impl View {
             p.circle_stroke(c, ring + left as f32 * 0.05 * k, Stroke::new(1.5, alpha(c::accent(), 0.5)));
         }
         let w = self.l.map.win[2] as f64;
-        let txt = if left > 0. { format!("Mistake in {:.1} s", left / 1000.) } else { judge::reason(&self.l.map, &self.l.j, m) };
+        let txt = if left > 0. { format!("Mistake in {:.1} s", left / 1000.) } else { upper(&judge::reason(&self.l.map, &self.l.j, m)) };
+        let mut click = None;
         if left <= 0. {
             let near = self.l.j.presses.iter().filter(|x| (x.0 - o.t).abs() < w * 1.6 + 30. && x.2.distance(o.pos) <= self.l.map.radius * 4.).min_by(|a, b| (a.0 - o.t).abs().total_cmp(&(b.0 - o.t).abs()));
             if let Some(x) = near.filter(|_| matches!(judge::why(&self.l.map, &self.l.j, m), judge::Why::Aim(..) | judge::Why::Time(_))) {
                 let q = at(x.2);
+                click = Some(q);
                 p.line_segment([q, c], Stroke::new(2., alpha(c::amber(), f)));
                 p.circle(q, 6., alpha(c::amber(), f), Stroke::new(2., alpha(c::ink(), f)));
-                p.text(q + vec2(0., 10.), Align2::CENTER_TOP, "you clicked here", FontId::proportional(13.), alpha(c::amber(), f));
+                let g = p.layout_no_wrap("You clicked here".into(), bold(12.5), c::amber());
+                // On the far side from the note, but inside the picture.
+                let up = q.y < c.y || q.y + 36. > r.max.y;
+                let z = g.size() + vec2(14., 6.);
+                let at = pos2((q.x - z.x / 2.).clamp(r.min.x + 4., r.max.x - z.x - 4.), if up { q.y - 12. - z.y } else { q.y + 12. });
+                p.rect_filled(Rect::from_min_size(at, z), 6., alpha(c::ink(), 0.9 * f));
+                p.galley_with_override_text_color(at + vec2(7., 3.), g, alpha(c::amber(), f));
             }
         }
         let g = p.layout_no_wrap(txt, bold(14.), alpha(c::text(), f));
         let z = g.size() + vec2(18., 9.);
-        let y = if c.y - ring - z.y - 10. > r.min.y + 70. { c.y - ring - z.y - 8. } else { c.y + ring + 26. };
+        // The note about the click is on the other side of the ring.
+        let (over, under) = (c.y - ring - z.y - 8., c.y + ring + 8.);
+        let y = match click {
+            Some(q) if q.y < c.y && under + z.y < r.max.y => under,
+            _ if over > r.min.y + 8. => over,
+            _ => under + 18.,
+        };
         let b = Rect::from_min_size(pos2((c.x - z.x / 2.).clamp(r.min.x + 8., r.max.x - z.x - 8.), y), z);
         p.rect_filled(b, 7., alpha(c::panel(), 0.95 * f));
         p.rect_stroke(b, 7., Stroke::new(1., alpha(c::accent(), f)), egui::StrokeKind::Inside);
         p.galley(b.min + vec2(9., 4.5), g, c::text());
     }
 
-    fn field(&mut self, ui: &mut Ui, r: Rect, p: &Prefs) {
+    fn field(&mut self, ui: &mut Ui, r: Rect, p: &Prefs, scene: &Scene) -> Vec<(Part, Rect)> {
         let t = self.now();
         let painter = ui.painter_at(r);
         painter.rect_filled(r, 0., Color32::BLACK);
@@ -632,7 +770,11 @@ impl View {
         let o = r.center() - vec2(256., 184.) * k;
         let at = |q: Pos2| o + q.to_vec2() * k;
         let ctx = ui.ctx().clone();
-        if ui.interact(r, ui.id().with("field"), Sense::click()).clicked() {
+        let e = ui.interact(r, ui.id().with("field"), Sense::click());
+        if e.double_clicked() {
+            self.screen(ui.ctx());
+        }
+        if e.clicked() {
             self.toggle();
         }
         let colors = if p.map_colors && !self.l.map.colors.is_empty() { self.l.map.colors.clone() } else { self.l.skin.combo.clone() };
@@ -771,7 +913,7 @@ impl View {
             }
         }
         let a = l.j.marks.partition_point(|m| m.t < t - 700.);
-        for m in l.j.marks[a..].iter().take_while(|m| m.t <= t).filter(|m| m.res != Res::R300) {
+        for m in l.j.marks[a..].iter().take_while(|m| m.t <= t).filter(|m| m.res != Res::R300 && scene.marks) {
             let q = ((t - m.t) / 700.) as f32;
             let f = (1. - q) * 1.6;
             let name = ["", "hit100", "hit50", "hit0", ""][m.res as usize];
@@ -792,10 +934,21 @@ impl View {
             }
         }
         self.cursor(&painter, &ctx, t, at, k, p);
-        if self.clock.is_none() {
-            self.point(&painter, r, t, k, at);
+        if scene.progress {
+            let k = ((t - self.l.start) / (self.l.end - self.l.start)).clamp(0., 1.) as f32;
+            painter.rect_filled(Rect::from_min_max(pos2(r.min.x, r.max.y - 3.), r.max), 0., alpha(c::text(), 0.14));
+            painter.rect_filled(Rect::from_min_max(pos2(r.min.x, r.max.y - 3.), pos2(r.min.x + r.width() * k, r.max.y)), 0., c::accent());
         }
-        self.hud(&painter, r, t, k, p);
+        let l = &mut self.l;
+        let play = look::Play { head: &l.head, map: &l.map, j: &l.j, pp: &l.pp, holds: &self.holds, title: &l.title, version: &l.version, t };
+        let boxes = look::paint(&painter, r, scene, &play, &mut l.skin, p.look.skin);
+        self.point(&painter, r, t, k, scene.explain, at);
+        boxes
+    }
+    fn screen(&mut self, ctx: &egui::Context) {
+        self.full = !self.full;
+        self.moved = f64::MIN;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.full));
     }
     fn cursor(&mut self, painter: &Painter, ctx: &egui::Context, t: f64, at: impl Fn(Pos2) -> Pos2, k: f32, p: &Prefs) {
         let l = &mut self.l;
@@ -831,48 +984,7 @@ impl View {
         }
     }
     fn hits(&self, t: f64) -> [u32; 4] {
-        let m = &self.l.j.marks;
-        m.partition_point(|m| m.t <= t).checked_sub(1).map_or([0; 4], |i| m[i].hits)
-    }
-    fn hud(&self, p: &Painter, r: Rect, t: f64, k: f32, prefs: &Prefs) {
-        let j = &self.l.j;
-        let combo = j.combo.partition_point(|c| c.0 <= t).checked_sub(1).map_or(0, |i| j.combo[i].1);
-        let h = self.hits(t);
-        p.text(r.left_bottom() + vec2(16., -10.), Align2::LEFT_BOTTOM, format!("{combo}x"), num(34.), c::text());
-        let x = r.max.x - 16.;
-        p.text(pos2(x, r.min.y + 10.), Align2::RIGHT_TOP, format!("{:.2}%", osr::accuracy(h)), num(26.), c::text());
-        let mut y = r.min.y + 42.;
-        if let Some(i) = self.l.pp.partition_point(|c| c.0 <= t).checked_sub(1) {
-            p.text(pos2(x, y), Align2::RIGHT_TOP, format!("{:.0} pp", self.l.pp[i].1), num(18.), c::accent());
-            y += 24.;
-        }
-        for (v, c) in [(h[1], c::green()), (h[2], c::amber()), (h[3], c::red())] {
-            p.text(pos2(x, y), Align2::RIGHT_TOP, v.to_string(), num(15.), c);
-            y += 19.;
-        }
-        if prefs.keys {
-            let keys = osr::cursor(&self.l.frames, t).1;
-            for (i, (bit, name)) in [(K1, "K1"), (K2, "K2"), (M1, "M1"), (M2, "M2")].into_iter().enumerate() {
-                let on = keys & bit != 0 && !(bit == M1 && keys & K1 != 0) && !(bit == M2 && keys & K2 != 0);
-                let n = j.presses.iter().take_while(|x| x.0 <= t).filter(|x| x.1 == bit).count();
-                let b = Rect::from_min_size(pos2(r.max.x - 50., r.center().y - 82. + i as f32 * 42.), vec2(36., 36.));
-                p.rect_filled(b, 5., if on { if i % 2 == 0 { c::blue() } else { c::amber() } } else { alpha(c::raise(), 0.85) });
-                p.text(b.center(), Align2::CENTER_CENTER, if n > 0 { n.to_string() } else { name.into() }, num(14.), if on { c::ink() } else { c::text() });
-            }
-        }
-        if prefs.bar {
-            let c = pos2(r.center().x, r.max.y - 18.);
-            let w = self.l.map.win;
-            let u = (0.9 * k).max(0.8);
-            for (n, col) in [(w[2], c::amber()), (w[1], c::green()), (w[0], c::blue())] {
-                p.rect_filled(Rect::from_center_size(c, vec2(n as f32 * 2. * u, 4.)), 2., alpha(col, 0.8));
-            }
-            p.vline(c.x, c.y - 9.0..=c.y + 9., Stroke::new(2., c::text()));
-            let e = j.errors.partition_point(|e| e.0 <= t);
-            for (n, x) in j.errors[e.saturating_sub(24)..e].iter().enumerate() {
-                p.vline(c.x + x.1 * u, c.y - 8.0..=c.y + 8., Stroke::new(2., alpha(c::text(), 0.15 + 0.85 * n as f32 / 24.)));
-            }
-        }
+        look::hits(&self.l.j, t)
     }
 
     fn timeline(&mut self, ui: &mut Ui, r: Rect) {
@@ -880,7 +992,25 @@ impl View {
         let (s, d) = (self.l.start, self.l.end - self.l.start);
         let x = |t: f64| r.min.x + (((t - s) / d) as f32).clamp(0., 1.) * r.width();
         let time = |x: f32| s + ((x - r.min.x) / r.width()).clamp(0., 1.) as f64 * d;
-        if let Some(q) = e.interact_pointer_pos() {
+        // The flags of the loop can be moved.
+        let flag = ui.id().with("flag");
+        let near = |t: Option<f64>, q: Pos2| t.is_some_and(|t| (x(t) - q.x).abs() < 9. && q.y < r.min.y + 18.);
+        let held = ui.data(|d| d.get_temp::<usize>(flag));
+        if let Some(q) = e.hover_pos().filter(|_| !e.is_pointer_button_down_on())
+            && (near(self.ab.0, q) || near(self.ab.1, q)) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+        if let (true, Some(q)) = (e.drag_started(), ui.input(|i| i.pointer.press_origin())) {
+            let n = if near(self.ab.0, q) { Some(0) } else { near(self.ab.1, q).then_some(1) };
+            if let Some(n) = n {
+                ui.data_mut(|d| d.insert_temp(flag, n));
+            }
+        }
+        if let (Some(n), Some(q)) = (held, e.interact_pointer_pos()) {
+            let t = Some(time(q.x));
+            self.auto = false;
+            if n == 0 { self.ab.0 = t } else { self.ab.1 = t }
+        } else if let Some(q) = e.interact_pointer_pos() {
             if e.drag_started() || (e.is_pointer_button_down_on() && self.drag.is_none()) {
                 self.drag = Some(self.audio.playing(Slot::Replay));
                 self.audio.play(Slot::Replay, false);
@@ -888,18 +1018,23 @@ impl View {
             self.free();
             self.seek(time(q.x));
         }
+        if !e.is_pointer_button_down_on() {
+            ui.data_mut(|d| d.remove_temp::<usize>(flag));
+        }
         if !e.is_pointer_button_down_on()
             && let Some(on) = self.drag.take() {
                 self.audio.play(Slot::Replay, on);
             }
         let p = ui.painter();
-        p.rect_filled(r, 6., c::raise());
+        // The graph is above, the mistakes have their own strip below.
+        let strip = Rect::from_min_max(pos2(r.min.x, r.max.y - 13.), r.max);
+        p.rect_filled(r, 8., c::raise());
         if let (Some(a), Some(b)) = self.ab {
-            p.rect_filled(Rect::from_min_max(pos2(x(a), r.min.y), pos2(x(b).max(x(a)), r.max.y)), 0., alpha(c::accent(), 0.18));
+            p.rect_filled(Rect::from_min_max(pos2(x(a), r.min.y), pos2(x(b).max(x(a)), r.max.y)), 0., alpha(c::accent(), 0.16));
         }
         let now = x(self.now());
-        let base = r.max.y - 3.;
-        let hgt = r.height() - 14.;
+        let base = strip.min.y;
+        let hgt = base - r.min.y - 5.;
         let line: Vec<(f32, f32)> = match self.graph {
             Graph::Hard => self.l.dens.iter().enumerate().map(|(i, v)| (r.min.x + r.width() * i as f32 / (self.l.dens.len() - 1) as f32, *v)).collect(),
             Graph::Life => self.l.head.life.iter().map(|(t, v)| (x(*t as f64), *v)).collect(),
@@ -909,7 +1044,7 @@ impl View {
                 self.l.pp.iter().map(|(t, v)| (x(*t), v / max)).collect()
             }
         };
-        let c = [c::bar(), c::green(), c::blue(), c::accent()][self.graph as usize];
+        let c = [c::accent(), c::green(), c::blue(), c::accent()][self.graph as usize];
         let mut m = Mesh::default();
         let mut prev: Option<(f32, f32)> = None;
         for (px, v) in line.iter().copied() {
@@ -918,7 +1053,7 @@ impl View {
                 continue;
             }
             if let Some(q) = prev {
-                let col = alpha(c, if q.0 < now { 0.75 } else { 0.35 });
+                let col = if q.0 < now { alpha(c, 0.62) } else { alpha(c::bar(), 0.42) };
                 let i = m.vertices.len() as u32;
                 for (vx, vy) in [(q.0, base), (px, base), (px, base - v * hgt), (q.0, base - q.1 * hgt)] {
                     m.colored_vertex(pos2(vx, vy), col);
@@ -929,23 +1064,23 @@ impl View {
             prev = Some((px, v));
         }
         p.add(Shape::mesh(m));
-        for k in &self.l.j.marks {
-            let (w, h) = match k.res {
-                Res::R300 => continue,
-                Res::R100 => (1., 8.),
-                Res::R50 => (1.5, 14.),
-                Res::Break => (2., 24.),
-                Res::Miss => (2., r.height()),
+        p.rect_filled(strip, egui::CornerRadius { nw: 0, ne: 0, sw: 8, se: 8 }, c::ink().lerp_to_gamma(c::raise(), 0.45));
+        for k in self.l.j.marks.iter().filter(|k| k.res != Res::R300) {
+            let (w, h, a) = match k.res {
+                Res::R100 => (1., 3., 0.5),
+                Res::R50 => (1.5, 5., 0.8),
+                _ => (2.5, 9., 1.),
             };
-            if k.res == Res::Break && !self.breaks {
-                continue;
-            }
-            p.vline(x(k.t), r.max.y - h..=r.max.y, Stroke::new(w, alpha(res_color(k.res), if k.res == Res::R100 { 0.6 } else { 0.9 })));
+            let bad = matches!(k.res, Res::Miss | Res::Break);
+            let a = if bad && self.only != 0 && self.kind(k) != self.only { 0.18 } else { a };
+            p.rect_filled(Rect::from_center_size(pos2(x(k.t), strip.center().y), vec2(w, h)), w / 2., alpha(res_color(k.res), a));
         }
-        for (t, n) in [(self.ab.0, "A"), (self.ab.1, "B")] {
+        for (t, n, side) in [(self.ab.0, "A", 1.), (self.ab.1, "B", -1.)] {
             if let Some(t) = t {
                 p.vline(x(t), r.y_range(), Stroke::new(1.5, c::accent()));
-                p.text(pos2(x(t) + 3., r.min.y + 1.), Align2::LEFT_TOP, n, bold(12.), c::accent());
+                let b = Rect::from_center_size(pos2(x(t) + side * 7.5, r.min.y + 8.), vec2(15., 16.));
+                p.rect_filled(b, 3., c::accent());
+                p.text(b.center(), Align2::CENTER_CENTER, n, bold(11.), c::on_accent());
             }
         }
         for k in self.l.spikes.iter().filter(|_| self.l.auto) {
@@ -958,7 +1093,8 @@ impl View {
             p.vline(q.x, r.y_range(), Stroke::new(2., c::accent()));
             p.add(Shape::convex_polygon(vec![q, q + vec2(-7., -11.), q + vec2(7., -11.)], c::accent(), Stroke::NONE));
         }
-        p.vline(now, r.min.y - 3.0..=r.max.y + 3., Stroke::new(2.5, c::text()));
+        p.vline(now, r.min.y - 2.0..=r.max.y + 2., Stroke::new(2., c::text()));
+        p.circle_filled(pos2(now, r.min.y - 2.), 4.5, c::text());
         if let Some(q) = e.hover_pos() {
             let t = time(q.x);
             let near = self.errors().map(|m| (m, (x(m.t) - q.x).abs())).filter(|m| m.1 < 6.).min_by(|a, b| a.1.total_cmp(&b.1));
@@ -976,140 +1112,253 @@ impl View {
     fn stamp(&self, t: f64) -> String {
         clock((t.max(0.) / 1000. / self.l.map.rate()) as f32)
     }
-    fn controls(&mut self, ui: &mut Ui, p: &mut Prefs) {
-        ui.spacing_mut().interact_size.y = 34.;
-        ui.horizontal_centered(|ui| {
-            for (i, tip) in (if self.l.auto { ["Previous hard part (N)", "Previous frame (,)", "Pause (Space)", "Next frame (.)", "Next hard part (M)"] } else { ["Previous mistake (N)", "Previous frame (,)", "Pause (Space)", "Next frame (.)", "Next mistake (M)"] }).into_iter().enumerate() {
-                let main = i == 2;
-                let (b, e) = ui.allocate_exact_size(vec2(if main { 46. } else { 34. }, 34.), Sense::click());
-                let e = e.on_hover_text(tip);
-                ui.painter().rect_filled(b, 6., if main { c::accent() } else if e.hovered() { c::hover() } else { c::raise() });
-                icon(ui.painter(), b.center(), [Icon::PrevErr, Icon::Back, if self.audio.playing(Slot::Replay) { Icon::Pause } else { Icon::Play }, Icon::Fwd, Icon::NextErr][i], if main { c::on_accent() } else { c::text() });
-                if e.clicked() {
-                    match i {
-                        0 => self.jump(-1),
-                        1 => self.step(-1),
-                        2 => self.toggle(),
-                        3 => self.step(1),
-                        _ => self.jump(1),
+    /// The time line with the buttons under it.
+    fn deck(&mut self, ui: &mut Ui, r: Rect, p: &mut Prefs) {
+        self.timeline(ui, Rect::from_min_max(r.min + vec2(16., 10.), pos2(r.max.x - 16., r.min.y + 60.)));
+        let r = Rect::from_min_max(pos2(r.min.x + 16., r.min.y + 68.), pos2(r.max.x - 16., r.min.y + 110.));
+        let y = r.center().y;
+        let at = |x: f32, w: f32| Rect::from_center_size(pos2(x + w / 2., y), vec2(w, 34.));
+        let playing = self.audio.playing(Slot::Replay);
+        // The middle: moving through the play.
+        let wide = r.width() > 1000.;
+        let m = r.center().x - if wide { 0. } else { 30. };
+        let names = if self.l.auto { ["Previous hard part (N)", "Next hard part (M)"] } else { ["Previous mistake (N)", "Next mistake (M)"] };
+        if tool(ui, at(m - 112., 38.), Icon::PrevErr, c::text(), names[0]) {
+            self.jump(-1);
+        }
+        if tool(ui, at(m - 70., 38.), Icon::Back, c::text(), "Previous frame (,)") {
+            self.step(-1);
+        }
+        let q = pos2(m, y);
+        let e = ui.interact(Rect::from_center_size(q, vec2(44., 44.)), ui.id().with("play"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.painter().circle_filled(q, 21., if e.hovered() { c::accent_hi() } else { c::accent() });
+        icon(ui.painter(), q, if playing { Icon::Pause } else { Icon::Play }, c::on_accent());
+        if e.on_hover_text(if playing { "Pause (Space)" } else { "Play (Space)" }).clicked() {
+            self.toggle();
+        }
+        if tool(ui, at(m + 32., 38.), Icon::Fwd, c::text(), "Next frame (.)") {
+            self.step(1);
+        }
+        if tool(ui, at(m + 74., 38.), Icon::NextErr, c::text(), names[1]) {
+            self.jump(1);
+        }
+        // The left: where we are and how fast.
+        let t = ui.painter().text(pos2(r.min.x + 2., y), Align2::LEFT_CENTER, self.stamp(self.now()), num(17.), c::text());
+        ui.painter().text(pos2(t.max.x + 6., y), Align2::LEFT_CENTER, format!("/ {}", self.stamp(self.l.end)), num(14.), c::dim());
+        let e = drop(ui, at(r.min.x + 104., 66.), "speed", &format!("{:.0}%", self.speed * 100.), (self.speed - 1.).abs() > 0.001, "Speed (up and down arrows)");
+        egui::Popup::menu(&e).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            ui.set_width(228.);
+            let mut s = self.speed as f32;
+            if slim(ui, &mut s, (0.1, 2.), 0.05, Some(1.), 228.).changed() {
+                self.set_speed(s as f64);
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.;
+                for v in [25, 50, 75, 100, 150] {
+                    let on = (self.speed * 100.).round() as i32 == v;
+                    let b = egui::Button::new(RichText::new(v.to_string()).font(num(13.5)).color(if on { c::on_accent() } else { c::text() })).fill(if on { c::accent() } else { c::hover() });
+                    if ui.add_sized(vec2(42.4, 28.), b).clicked() {
+                        self.set_speed(v as f64 / 100.);
                     }
-                }
-            }
-            ui.add_space(4.);
-            ui.label(RichText::new(format!("{} / {}", self.stamp(self.now()), self.stamp(self.l.end))).font(num(16.)));
-            ui.add_space(8.);
-            let mut s = self.speed;
-            ui.spacing_mut().slider_width = 86.;
-            let e = ui.add(egui::Slider::new(&mut s, 0.1..=2.).step_by(0.05).show_value(false)).on_hover_text("Speed (up and down arrows)");
-            if e.changed() {
-                self.set_speed(s);
-            }
-            let label = format!("{:.0}%", self.speed * 100.);
-            if ui.add(egui::Button::new(RichText::new(label).font(num(15.))).min_size(vec2(58., 30.))).on_hover_text("Reset speed").clicked() {
-                self.set_speed(1.);
-            }
-            ui.add_space(4.);
-            let has = self.ab.0.is_some() || self.ab.1.is_some();
-            for (i, n) in ["A", "B"].into_iter().enumerate() {
-                if ui.button(n).on_hover_text(["Loop start (A)", "Loop end (B)"][i]).clicked() {
-                    let t = Some(self.now());
-                    self.auto = false;
-                    if i == 0 { self.ab.0 = t } else { self.ab.1 = t }
-                }
-            }
-            if has && ui.button("Clear").on_hover_text("Remove the loop").clicked() {
-                self.ab = (None, None);
-            }
-            ui.add_space(4.);
-            let (b, e) = ui.allocate_exact_size(vec2(34., 34.), Sense::click());
-            let e = e.on_hover_text(if p.muted { "Replay sound is off. Click to turn it on (S)" } else { "Mute replay (S)" });
-            ui.painter().rect_filled(b, 6., if e.hovered() { c::hover() } else { c::raise() });
-            icon(ui.painter(), b.center(), if p.muted { Icon::Muted } else { Icon::Volume }, if p.muted { c::red() } else { c::text() });
-            if e.clicked() {
-                p.muted ^= true;
-            }
-            ui.spacing_mut().slider_width = 70.;
-            let mut v = if p.muted { 0. } else { p.master };
-            if ui.add(egui::Slider::new(&mut v, 0.0..=1.).show_value(false)).on_hover_text(format!("Replay volume: {:.0}%", v * 100.)).changed() {
-                (p.master, p.muted) = (v, v <= 0.);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(if self.full { "Exit" } else { "Full" }).on_hover_text("Fullscreen (F)").clicked() {
-                    self.full = !self.full;
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.full));
-                }
-                if ui.available_width() > 285. {
-                    let all = [(Graph::Pp, "pp"), (Graph::Acc, "Accuracy"), (Graph::Life, "HP"), (Graph::Hard, "Difficulty")];
-                    let auto = [all[0], all[3]];
-                    seg(ui, &mut self.graph, if self.l.auto { &auto } else { &all });
                 }
             });
         });
+        // The right, from the edge: screen, counters, sound, graph, loop.
+        let mut x = r.max.x;
+        let mut next = |w: f32| {
+            x -= w + 4.;
+            at(x + 4., w)
+        };
+        if tool(ui, next(36.), if self.full { Icon::Window } else { Icon::Full }, c::text(), if self.full { "Leave full screen (F)" } else { "Full screen (F). The controls go away by themselves" }) {
+            self.screen(ui.ctx());
+        }
+        if tool(ui, next(36.), if self.bare { Icon::Hidden } else { Icon::Eye }, if self.bare { c::accent() } else { c::text() }, if self.bare { "Show the counters (H)" } else { "Hide all counters (H)" }) {
+            self.bare ^= true;
+        }
+        if wide {
+            let mut v = if p.muted { 0. } else { p.master };
+            let b = next(84.);
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(b).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            if slim(&mut c, &mut v, (0., 1.), 0.01, None, 84.).on_hover_text(format!("Volume: {:.0}%", v * 100.)).changed() {
+                (p.master, p.muted) = (v, v <= 0.);
+            }
+        }
+        if tool(ui, next(36.), if p.muted { Icon::Muted } else { Icon::Volume }, if p.muted { c::red() } else { c::text() }, if p.muted { "The sound is off. Click to turn it on (S)" } else { "Mute (S)" }) {
+            p.muted ^= true;
+        }
+        next(6.);
+        let all = [(Graph::Hard, "Difficulty"), (Graph::Life, "Health"), (Graph::Acc, "Accuracy"), (Graph::Pp, "pp")];
+        let name = all.iter().find(|g| g.0 == self.graph).map_or("", |g| g.1);
+        let e = drop(ui, next(106.), "graph", name, false, "What the time line shows");
+        egui::Popup::menu(&e).show(|ui| {
+            ui.set_width(120.);
+            ui.spacing_mut().interact_size.y = 27.;
+            for (g, t) in all.iter().filter(|g| !self.l.auto || matches!(g.0, Graph::Hard | Graph::Pp)) {
+                if ui.selectable_label(self.graph == *g, *t).clicked() {
+                    self.graph = *g;
+                }
+            }
+        });
+        let has = self.ab.0.is_some() || self.ab.1.is_some();
+        let b = next(if has { 90. } else { 64. });
+        ui.painter().rect_filled(b.shrink2(vec2(0., 2.)), 8., c::raise());
+        for (i, (n, tip)) in [("A", "The loop starts here (A)"), ("B", "The loop ends here (B)"), ("×", "Remove the loop")].into_iter().enumerate().take(if has { 3 } else { 2 }) {
+            let q = Rect::from_min_size(b.min + vec2(2. + 30. * i as f32, 4.), vec2(28., 26.));
+            let e = ui.interact(q, ui.id().with(("loop", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let on = [self.ab.0.is_some(), self.ab.1.is_some(), false][i];
+            if on || e.hovered() {
+                ui.painter().rect_filled(q, 6., if on { alpha(c::accent(), 0.28) } else { c::line() });
+            }
+            ui.painter().text(q.center(), Align2::CENTER_CENTER, n, bold(13.5), if on { c::accent() } else { c::text() });
+            if e.on_hover_text(tip).clicked() {
+                let t = Some(self.now());
+                self.auto = false;
+                match i {
+                    0 => self.ab.0 = t,
+                    1 => self.ab.1 = t,
+                    _ => self.ab = (None, None),
+                }
+            }
+        }
     }
 
-    fn side(&mut self, ui: &mut Ui, p: &mut Prefs) {
+    fn side(&mut self, ui: &mut Ui, p: &mut Prefs) -> bool {
         let h = &self.l.head;
         let w = ui.available_width();
-        let at = ui.cursor().min;
-        cut(ui, &self.l.title, bold(16.), c::text(), at, w);
-        cut(ui, &format!("[{}]", self.l.version), FontId::proportional(13.5), c::dim(), at + vec2(0., 22.), w);
+        let o = ui.cursor().min;
+        let b = Rect::from_min_size(o + vec2(0., 2.), vec2(36., 36.));
+        ui.painter().rect_filled(b, 10., c::raise());
+        let close = tool(ui, b, Icon::Leave, c::text(), "Back (Esc)");
+        cut(ui, &self.l.title, bold(16.), c::text(), o + vec2(48., 0.), w - 48.);
+        cut(ui, &format!("[{}]", self.l.version), FontId::proportional(13.5), c::dim(), o + vec2(48., 21.), w - 48.);
         let m = mods::name(h.mods);
-        cut(ui, &format!("{}{}", h.player, if m.is_empty() { m } else { format!("  +{m}") }), FontId::proportional(14.), c::text(), at + vec2(0., 41.), w);
-        ui.add_space(66.);
+        let mut top = 50.;
+        if !self.l.auto {
+            let q = o + vec2(0., 48.);
+            let e = cut(ui, &h.player, bold(13.5), c::text(), q, w - 120.);
+            let x = q.x + e + 8.;
+            let x = if m.is_empty() { x } else { x + crate::kit::chip(ui, &format!("+{m}"), c::accent(), pos2(x, q.y)) + 8. };
+            ui.painter().text(pos2(x, q.y + 9.), Align2::LEFT_CENTER, format!("{:.2}%   {}x", h.acc(), h.combo), num(13.5), c::dim());
+            top = 76.;
+        }
+        ui.add_space(top);
         if self.l.auto {
             self.choose(ui);
-            seg(ui, &mut self.tab, &[(Tab::Errors, "Hard parts"), (Tab::Setup, "Settings"), (Tab::Video, "Video")]);
+            tabs(ui, &mut self.tab, &[(Tab::Errors, "Hard parts"), (Tab::Look, "Look"), (Tab::Sound, "Sound"), (Tab::Video, "Video")]);
         } else {
-            seg(ui, &mut self.tab, &[(Tab::Errors, "Mistakes"), (Tab::Stats, "Stats"), (Tab::Setup, "Settings"), (Tab::Video, "Video")]);
+            tabs(ui, &mut self.tab, &[(Tab::Errors, "Mistakes"), (Tab::Stats, "Stats"), (Tab::Look, "Look"), (Tab::Sound, "Sound"), (Tab::Video, "Video")]);
         }
-        ui.add_space(4.);
-        let (mut to, mut shown) = (None, false);
+        let mut to = None;
+        if self.tab == Tab::Errors && !self.l.auto {
+            self.sorts(ui);
+        }
         crate::theme::finger(egui::ScrollArea::vertical()).auto_shrink(false).id_salt(self.tab as u8).show(ui, |ui| {
             ui.set_max_width(w - 8.);
             match self.tab {
                 Tab::Errors if self.l.auto => self.hard(ui),
-                Tab::Errors => {
-                    ui.checkbox(&mut self.breaks, "Show slider breaks");
-                    let target = self.focus.map(|i| self.l.j.marks[i].t);
-                    let list: Vec<&Mark> = self.errors().collect();
-                    if list.is_empty() {
-                        ui.label(RichText::new("No mistakes.").color(c::dim()));
-                    }
-                    for m in list {
-                        let (r, e) = ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::click());
-                        let e = e.on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let this = target == Some(m.t);
-                        let past = (self.now() - m.t).abs() < 700.;
-                        if this && self.reveal {
-                            e.scroll_to_me(Some(egui::Align::Center));
-                            shown = true;
-                        }
-                        ui.painter().rect_filled(r, 6., if e.hovered() || past { c::hover() } else { c::raise() });
-                        ui.painter().rect_filled(Rect::from_min_size(r.min + vec2(0., 6.), vec2(3., 34.)), 1.5, res_color(m.res));
-                        if this {
-                            ui.painter().rect_stroke(r, 6., Stroke::new(1.5, c::accent()), egui::StrokeKind::Inside);
-                        }
-                        cut(ui, &format!("{}   {}", self.stamp(m.t), if m.res == Res::Miss { "miss" } else { "slider break" }), bold(13.5), c::text(), r.min + vec2(12., 5.), r.width() - 20.);
-                        cut(ui, &judge::reason(&self.l.map, &self.l.j, m), FontId::proportional(12.5), c::dim(), r.min + vec2(12., 24.), r.width() - 20.);
-                        if e.on_hover_text(judge::reason(&self.l.map, &self.l.j, m)).clicked() {
-                            to = Some(m.t);
-                        }
-                    }
-                }
+                Tab::Errors => to = self.mistakes(ui),
                 Tab::Stats => self.stats(ui),
-                Tab::Setup => self.setup(ui, p),
+                Tab::Look => self.looks(ui, p),
+                Tab::Sound => self.sound(ui, p),
                 Tab::Video => self.record(ui, p),
             }
         });
-        if shown {
-            self.reveal = false;
-        }
         if let Some(t) = to {
             self.free();
             self.look(t);
             self.reveal = false;
             self.seek(t - 1200. * self.speed * self.l.map.rate());
         }
+        close
+    }
+    /// How many mistakes of every kind. A click leaves only that kind.
+    fn sorts(&mut self, ui: &mut Ui) {
+        let mut n = [0; 6];
+        for m in self.l.j.marks.iter().filter(|m| matches!(m.res, Res::Miss | Res::Break)) {
+            n[0] += 1;
+            n[self.kind(m)] += 1;
+        }
+        if n[0] == 0 || n[1..].iter().filter(|n| **n > 0).count() < 2 {
+            self.only = 0;
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(5., 5.);
+            for (i, (_, name)) in KINDS.iter().enumerate().filter(|k| n[k.0] > 0) {
+                let on = self.only == i;
+                let g = ui.painter().layout_no_wrap(format!("{name} {}", n[i]), bold(12.5), if on { c::on_accent() } else { c::text() });
+                let (r, e) = ui.allocate_exact_size(vec2(g.size().x + 18., 25.), Sense::click());
+                ui.painter().rect_filled(r, 12.5, if on { c::accent() } else if e.hovered() { c::hover() } else { c::raise() });
+                ui.painter().galley(r.center() - g.size() / 2., g, c::text());
+                if e.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.only = if on { 0 } else { i };
+                }
+            }
+        });
+        ui.add_space(3.);
+    }
+    fn mistakes(&mut self, ui: &mut Ui) -> Option<f64> {
+        let target = self.focus.map(|i| self.l.j.marks[i].t);
+        let list: Vec<Mark> = self.errors().copied().collect();
+        if list.is_empty() {
+            ui.add_space(30.);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("No mistakes").font(bold(16.)));
+                ui.label(RichText::new("Not a single miss or slider break.").color(c::dim()));
+            });
+            return None;
+        }
+        let (mut to, mut drill, mut shown) = (None, None, false);
+        for m in &list {
+            let (r, e) = ui.allocate_exact_size(vec2(ui.available_width(), 48.), Sense::click());
+            let e = e.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let this = target == Some(m.t);
+            if this && self.reveal {
+                e.scroll_to_me(Some(egui::Align::Center));
+                shown = true;
+            }
+            if !ui.is_rect_visible(r) {
+                continue;
+            }
+            let past = (self.now() - m.t).abs() < 700.;
+            let over = ui.rect_contains_pointer(r);
+            let why = judge::reason(&self.l.map, &self.l.j, m);
+            let col = res_color(m.res);
+            ui.painter().rect_filled(r, 10., if over || past { c::hover() } else { c::raise() });
+            if this {
+                ui.painter().rect_stroke(r, 10., Stroke::new(1.5, c::accent()), egui::StrokeKind::Inside);
+            }
+            let q = pos2(r.min.x + 23., r.center().y);
+            ui.painter().circle_filled(q, 14., col.gamma_multiply(0.18));
+            sign(ui.painter(), q, KINDS[self.kind(m)].0, col, 0.66);
+            let room = r.width() - 54. - if over { 82. } else { 0. };
+            cut(ui, &upper(&why), bold(13.), c::text(), r.min + vec2(46., 6.), room);
+            cut(ui, &format!("{}   {}", self.stamp(m.t), if m.res == Res::Miss { "miss" } else { "slider break" }), FontId::proportional(12.5), c::dim(), r.min + vec2(46., 25.), room);
+            let b = Rect::from_center_size(pos2(r.max.x - 44., r.center().y), vec2(72., 26.));
+            let mut hit = false;
+            if over {
+                let q = ui.interact(b, ui.id().with(("drill", m.t.to_bits())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().rect_filled(b, 8., if q.hovered() { c::accent() } else { c::line() });
+                ui.painter().text(b.center(), Align2::CENTER_CENTER, "Practice", bold(12.5), if q.hovered() { c::on_accent() } else { c::text() });
+                hit = q.on_hover_text("This part as a short looped map at 75, 90 and 100% speed").clicked();
+            }
+            if hit {
+                drill = Some(m.t);
+            } else if e.on_hover_text(why).clicked() {
+                to = Some(m.t);
+            }
+        }
+        if shown {
+            self.reveal = false;
+        }
+        if let Some(t) = drill {
+            self.drill(ui.ctx(), t);
+        }
+        if let Some(t) = &self.drilled {
+            let t = t.lock().clone();
+            ui.label(RichText::new(t).color(c::dim()));
+        }
+        to
     }
     fn choose(&mut self, ui: &mut Ui) {
         let mods = self.l.head.mods;
@@ -1215,93 +1464,130 @@ impl View {
     fn stats(&self, ui: &mut Ui) {
         let (h, j) = (&self.l.head, &self.l.j);
         let v = |x: u32| x.to_string();
-        stats(ui, &[
-            ("Accuracy", format!("{:.2}%", h.acc()), c::text()),
-            ("Combo", format!("{}x", h.combo), c::text()),
-            ("300", v(h.hits[0]), c::blue()),
-            ("100", v(h.hits[1]), c::green()),
-            ("50", v(h.hits[2]), c::amber()),
-            ("Misses", v(h.hits[3]), c::red()),
-            ("UR", format!("{:.0}", self.l.ur.0), c::text()),
-            ("pp", self.l.pp.last().map_or("–".into(), |p| format!("{:.0}", p.1)), c::accent()),
-            ("Early", format!("{:.1} ms", self.l.ur.1), c::text()),
-            ("Late", format!("+{:.1} ms", self.l.ur.2), c::text()),
-        ]);
-        ui.label(RichText::new("Hit timing").font(bold(13.5)));
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 84.), Sense::hover());
-        let w = self.l.map.win[2] as f32;
-        const N: usize = 41;
-        let mut b = [0u32; N];
-        for e in &j.errors {
-            b[(((e.1 + w) / (2. * w) * N as f32) as usize).min(N - 1)] += 1;
-        }
-        let max = *b.iter().max().unwrap_or(&1).max(&1) as f32;
-        let bw = r.width() / N as f32;
-        for (i, n) in b.iter().enumerate() {
-            let x = r.min.x + i as f32 * bw;
-            let ms = ((i as f32 + 0.5) / N as f32 * 2. - 1.) * w;
-            let c = if ms.abs() < self.l.map.win[0] as f32 { c::blue() } else if ms.abs() < self.l.map.win[1] as f32 { c::green() } else { c::amber() };
-            ui.painter().rect_filled(Rect::from_min_max(pos2(x + 0.5, r.max.y - 14. - 68. * *n as f32 / max), pos2(x + bw - 0.5, r.max.y - 14.)), 1., c);
-        }
-        ui.painter().vline(r.center().x, r.min.y..=r.max.y - 14., Stroke::new(1., c::text()));
-        for (a, x, t) in [(Align2::LEFT_BOTTOM, r.min.x, format!("−{w:.0}")), (Align2::CENTER_BOTTOM, r.center().x, "0".into()), (Align2::RIGHT_BOTTOM, r.max.x, format!("+{w:.0} ms"))] {
-            ui.painter().text(pos2(x, r.max.y + 2.), a, t, num(11.5), c::dim());
-        }
-        ui.add_space(6.);
-        ui.label(RichText::new("By map section").font(bold(13.5)));
-        let q = (self.l.end - self.l.start) / 4.;
-        for i in 0..4 {
-            let (a, b) = (self.l.start + q * i as f64, self.l.start + q * (i + 1) as f64);
-            let (x, y) = (self.hits(a), self.hits(b));
-            let d = [0, 1, 2, 3].map(|k| y[k] - x[k]);
-            let e: Vec<f32> = j.errors.iter().filter(|e| e.0 >= a && e.0 < b).map(|e| e.1).collect();
-            let m = e.iter().sum::<f32>() / e.len().max(1) as f32;
-            let ur = (e.iter().map(|x| (x - m).powi(2)).sum::<f32>() / e.len().max(1) as f32).sqrt() * 10.;
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
-            let p = ui.painter();
-            p.text(r.left_center(), Align2::LEFT_CENTER, format!("{}–{}", self.stamp(a), self.stamp(b)), num(13.5), c::dim());
-            p.text(pos2(r.min.x + 150., r.center().y), Align2::RIGHT_CENTER, format!("{:.1}%", osr::accuracy(d)), num(13.5), c::text());
-            p.text(pos2(r.min.x + 205., r.center().y), Align2::RIGHT_CENTER, format!("UR {ur:.0}"), num(13.5), c::text());
-            p.text(r.right_center(), Align2::RIGHT_CENTER, format!("{}x", d[3]), num(13.5), if d[3] > 0 { c::red() } else { c::dim() });
-        }
-        let mine = self.hits(f64::MAX);
-        if mine != h.hits {
-            ui.add_space(6.);
-            ui.label(RichText::new(format!("Recalculated {}/{}/{}/{}, the file says {}/{}/{}/{}. Some notes may be judged differently.", mine[0], mine[1], mine[2], mine[3], h.hits[0], h.hits[1], h.hits[2], h.hits[3])).color(c::dim()));
-        }
-    }
-    fn setup(&mut self, ui: &mut Ui, p: &mut Prefs) {
-        ui.spacing_mut().slider_width = ui.available_width() - 62.;
-        let slide = |ui: &mut Ui, n: &str, v: &mut f32, a: f32, b: f32, k: f32, u: &str| {
-            ui.label(RichText::new(n).color(c::dim()));
-            let mut x = *v * k;
-            if ui.add(egui::Slider::new(&mut x, a..=b).step_by(1.).fixed_decimals(0).suffix(u)).changed() {
-                *v = x / k;
+        tiles(ui, &[("Accuracy", format!("{:.2}%", h.acc()), c::text()), ("Combo", format!("{}x", h.combo), c::text()), ("pp", self.l.pp.last().map_or("–".into(), |p| format!("{:.0}", p.1)), c::accent())]);
+        tiles(ui, &[("300", v(h.hits[0]), c::blue()), ("100", v(h.hits[1]), c::green()), ("50", v(h.hits[2]), c::amber()), ("Misses", v(h.hits[3]), c::red())]);
+        tiles(ui, &[("UR", format!("{:.0}", self.l.ur.0), c::text()), ("Early", format!("{:.1} ms", self.l.ur.1), c::text()), ("Late", format!("+{:.1} ms", self.l.ur.2), c::text())]);
+        group(ui, "Hit timing", "", |ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 92.), Sense::hover());
+            let w = self.l.map.win[2] as f32;
+            const N: usize = 41;
+            let mut b = [0u32; N];
+            for e in &j.errors {
+                b[(((e.1 + w) / (2. * w) * N as f32) as usize).min(N - 1)] += 1;
             }
-        };
-        ui.checkbox(&mut p.muted, "Mute replay");
-        slide(ui, "Master volume", &mut p.master, 0., 100., 100., "%");
-        slide(ui, "Music", &mut p.music, 0., 100., 100., "%");
-        slide(ui, "Effects", &mut p.effects, 0., 100., 100., "%");
-        ui.checkbox(&mut p.no_map_sounds, "Ignore map hitsounds").on_hover_text("Play hitsounds from the skin instead of the map's own files.");
-        slide(ui, "Background dim", &mut p.dim, 0., 100., 100., "%");
-        slide(ui, "Cursor size", &mut p.cursor, 30., 300., 100., "%");
-        slide(ui, "Audio offset", &mut p.offset, -150., 150., 1., " ms");
-        for (v, n) in [(&mut p.trail, "Cursor trail"), (&mut p.path, "Cursor path and presses"), (&mut p.keys, "Key presses"), (&mut p.bar, "Hit error bar"), (&mut p.map_colors, "Map combo colours")] {
-            ui.checkbox(v, n);
-        }
-        ui.label(RichText::new("Skin").color(c::dim()));
-        let shown = if p.skin.is_empty() { "Built-in".to_owned() } else { p.skin.clone() };
-        egui::ComboBox::from_id_salt("skin").width(ui.available_width() - 8.).selected_text(shown).show_ui(ui, |ui| {
-            ui.selectable_value(&mut p.skin, String::new(), "Built-in");
-            for s in &self.skins {
-                ui.selectable_value(&mut p.skin, s.clone(), s);
+            let max = *b.iter().max().unwrap_or(&1).max(&1) as f32;
+            let bw = r.width() / N as f32;
+            let foot = r.max.y - 18.;
+            ui.painter().hline(r.x_range(), foot, Stroke::new(1., c::line()));
+            for (i, n) in b.iter().enumerate().filter(|b| *b.1 > 0) {
+                let x = r.min.x + i as f32 * bw;
+                let ms = ((i as f32 + 0.5) / N as f32 * 2. - 1.) * w;
+                let c = if ms.abs() < self.l.map.win[0] as f32 { c::blue() } else if ms.abs() < self.l.map.win[1] as f32 { c::green() } else { c::amber() };
+                ui.painter().rect_filled(Rect::from_min_max(pos2(x + 1., foot - (70. * *n as f32 / max).max(2.)), pos2(x + bw - 1., foot)), 1.5, c);
+            }
+            ui.painter().vline(r.center().x, r.min.y..=foot, Stroke::new(1., alpha(c::text(), 0.55)));
+            for (a, x, t) in [(Align2::LEFT_BOTTOM, r.min.x, format!("−{w:.0} early")), (Align2::CENTER_BOTTOM, r.center().x, "0".into()), (Align2::RIGHT_BOTTOM, r.max.x, format!("late +{w:.0} ms"))] {
+                ui.painter().text(pos2(x, r.max.y + 1.), a, t, FontId::proportional(12.), c::dim());
             }
         });
-        ui.add_space(4.);
-        if ui.button("Import settings from osu!").clicked() {
+        group(ui, "By map section", "", |ui| {
+            let q = (self.l.end - self.l.start) / 4.;
+            for i in 0..4 {
+                let (a, b) = (self.l.start + q * i as f64, self.l.start + q * (i + 1) as f64);
+                let (x, y) = (self.hits(a), self.hits(b));
+                let d = [0, 1, 2, 3].map(|k| y[k] - x[k]);
+                let e: Vec<f32> = j.errors.iter().filter(|e| e.0 >= a && e.0 < b).map(|e| e.1).collect();
+                let m = e.iter().sum::<f32>() / e.len().max(1) as f32;
+                let ur = (e.iter().map(|x| (x - m).powi(2)).sum::<f32>() / e.len().max(1) as f32).sqrt() * 10.;
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.), Sense::hover());
+                let p = ui.painter();
+                let x = |k: f32| pos2(r.min.x + r.width() * k, r.center().y);
+                p.text(x(0.), Align2::LEFT_CENTER, format!("{}–{}", self.stamp(a), self.stamp(b)), num(13.5), c::dim());
+                p.text(x(0.51), Align2::RIGHT_CENTER, format!("{:.1}%", osr::accuracy(d)), num(13.5), c::text());
+                p.text(x(0.73), Align2::RIGHT_CENTER, format!("UR {ur:.0}"), num(13.5), c::text());
+                p.text(x(1.), Align2::RIGHT_CENTER, if d[3] == 1 { "1 miss".into() } else { format!("{} misses", d[3]) }, num(13.5), if d[3] > 0 { c::red() } else { c::dim() });
+            }
+        });
+        let mine = self.hits(f64::MAX);
+        if mine != h.hits {
+            ui.label(RichText::new(format!("Recalculated {}/{}/{}/{}, the file says {}/{}/{}/{}. Some notes may be judged differently.", mine[0], mine[1], mine[2], mine[3], h.hits[0], h.hits[1], h.hits[2], h.hits[3])).font(FontId::proportional(13.)).color(c::dim()));
+        }
+    }
+    /// What is on the picture and how it looks.
+    fn looks(&mut self, ui: &mut Ui, p: &mut Prefs) {
+        seg(ui, &mut self.place, &[(Shot::Screen, "Screen"), (Shot::Wide, "Video 16:9"), (Shot::Tall, "Video 9:16")]);
+        if self.place != Shot::Screen {
+            self.video.tall = self.place == Shot::Tall;
+        }
+        let tall = self.place == Shot::Tall;
+        let s = match self.place {
+            Shot::Screen => &mut p.look.screen,
+            Shot::Wide => &mut p.look.wide,
+            Shot::Tall => &mut p.look.tall,
+        };
+        ui.add_space(2.);
+        presets(ui, s, self.place == Shot::Screen);
+        group(ui, "Counters", "Drag them, wheel for size", |ui| {
+            ui.spacing_mut().item_spacing.y = 1.;
+            for i in &mut s.items {
+                let y = ui.cursor().min.y;
+                let x = ui.max_rect().max.x;
+                flip(ui, i.part.name(), "", &mut i.on);
+                if i.on && (i.size - 1.).abs() > 0.005 {
+                    ui.painter().text(pos2(x - 44., y + 14.), Align2::RIGHT_CENTER, format!("{:.0}%", i.size * 100.), num(12.5), c::dim());
+                }
+            }
+            flip(ui, "Trails of key presses", "Every press runs away from its key: you see its rhythm and length", &mut s.trace);
+            flip(ui, "100, 50 and misses on the field", "", &mut s.marks);
+            flip(ui, "Explain every mistake", "Shows where you clicked and how late. In the video too", &mut s.explain);
+            flip(ui, "Progress line", "", &mut s.progress);
+            ui.add_space(5.);
+            if ui.button("Put everything back in place").clicked() {
+                s.home(tall);
+            }
+        });
+        group(ui, "Skin", "", |ui| {
+            let shown = if p.skin.is_empty() { "Built-in".to_owned() } else { p.skin.clone() };
+            egui::ComboBox::from_id_salt("skin").width(ui.available_width() - 8.).truncate().selected_text(shown).show_ui(ui, |ui| {
+                ui.selectable_value(&mut p.skin, String::new(), "Built-in");
+                for s in &self.skins {
+                    ui.selectable_value(&mut p.skin, s.clone(), s);
+                }
+            });
+            flip(ui, "Numbers of the skin", "Accuracy, combo and pp with the digits of the skin, if it has them", &mut p.look.skin);
+            flip(ui, "Combo colors of the map", "", &mut p.map_colors);
+        });
+        group(ui, "Picture", "", |ui| {
+            let pc = |v: f32| format!("{:.0}%", v * 100.);
+            dial(ui, "Dim", &mut p.dim, (0., 1.), 0.01, 0.8, pc);
+            dial(ui, "Cursor size", &mut p.cursor, (0.3, 3.), 0.05, 1., pc);
+            flip(ui, "Cursor trail", "", &mut p.trail);
+            flip(ui, "Cursor path and presses", "The line of the last second, with a dot for every press", &mut p.path);
+        });
+        self.import(ui, p);
+    }
+    fn sound(&mut self, ui: &mut Ui, p: &mut Prefs) {
+        let pc = |v: f32| format!("{:.0}%", v * 100.);
+        group(ui, "Volume", "", |ui| {
+            let mut on = !p.muted;
+            if flip(ui, "Sound of the replay", "S", &mut on) {
+                p.muted = !on;
+            }
+            dial(ui, "All", &mut p.master, (0., 1.), 0.01, 0.3, pc);
+            dial(ui, "Music", &mut p.music, (0., 1.), 0.01, 1., pc);
+            dial(ui, "Hits", &mut p.effects, (0., 1.), 0.01, 1., pc);
+        });
+        group(ui, "Hits", "", |ui| {
+            flip(ui, "Ignore map hitsounds", "Play the sounds of the skin instead of the map's own files", &mut p.no_map_sounds);
+            dial(ui, "Offset", &mut p.offset, (-150., 150.), 1., 0., |v| format!("{v:.0} ms"));
+        });
+        self.import(ui, p);
+    }
+    fn import(&self, ui: &mut Ui, p: &mut Prefs) {
+        ui.add_space(2.);
+        if ui.button("Take the settings of osu!").on_hover_text("Skin, volume, dim and cursor size").clicked() {
             let got = p.import(&self.osu);
-            ui.ctx().data_mut(|d| d.insert_temp("import".into(), if got.is_empty() { "osu! settings not found".to_owned() } else { format!("Imported: {}", got.join(", ")) }));
+            ui.ctx().data_mut(|d| d.insert_temp("import".into(), if got.is_empty() { "osu! settings not found".to_owned() } else { format!("Taken: {}", got.join(", ")) }));
         }
         if let Some(t) = ui.ctx().data(|d| d.get_temp::<String>("import".into())) {
             ui.label(RichText::new(t).color(c::dim()));
@@ -1476,6 +1762,38 @@ fn arrow(p: &Painter, tex: Option<(TextureHandle, Vec2)>, c: Pos2, a: f32, size:
     p.line_segment([c - v * 0.5 - u, c + v * 0.7], Stroke::new(size.x * 0.06, tint));
 }
 
+fn upper(t: &str) -> String {
+    let mut c = t.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
+}
+/// A button with a picture only.
+fn tool(ui: &mut Ui, r: Rect, i: Icon, col: Color32, hint: &str) -> bool {
+    let e = ui.interact(r, ui.id().with(("tool", i as u8)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if e.hovered() {
+        ui.painter().rect_filled(r, 9., c::hover());
+    }
+    icon(ui.painter(), r.center(), i, if e.hovered() && col == c::dim() { c::text() } else { col });
+    let hit = e.clicked();
+    e.on_hover_text(hint);
+    hit
+}
+/// A button that opens a list: the value and a small arrow.
+fn drop(ui: &mut Ui, r: Rect, id: &str, t: &str, lit: bool, hint: &str) -> egui::Response {
+    let e = ui.interact(r, ui.id().with(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let r = r.shrink2(vec2(0., 2.));
+    ui.painter().rect_filled(r, 8., if e.hovered() { c::hover() } else { c::raise() });
+    ui.painter().text(pos2(r.min.x + 11., r.center().y), Align2::LEFT_CENTER, t, bold(13.), if lit { c::accent() } else { c::text() });
+    let q = pos2(r.max.x - 13., r.center().y + 1.);
+    ui.painter().add(Shape::line(vec![q + vec2(-3.5, -2.), q + vec2(0., 1.8), q + vec2(3.5, -2.)], Stroke::new(1.5, c::dim())));
+    e.on_hover_text(hint)
+}
+/// Three ready sets of counters.
+fn presets(ui: &mut Ui, s: &mut Scene, screen: bool) {
+    let l = [(Preset::All, Sign::Gauge, "All"), (Preset::Few, Sign::Star, "Main"), (Preset::Clean, Sign::Close, "Nothing")];
+    if let Some(p) = picks(ui, 3, 32., &l.map(|(p, g, t)| (p, g, t, s.is(p, screen), c::accent()))) {
+        s.preset(p, screen);
+    }
+}
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon {
     Play,
@@ -1490,6 +1808,11 @@ pub enum Icon {
     Repeat,
     Volume,
     Muted,
+    Eye,
+    Hidden,
+    Full,
+    Window,
+    Leave,
 }
 pub fn icon(p: &Painter, c: Pos2, i: Icon, col: Color32) {
     let tri = |x: f32, w: f32, h: f32| {
@@ -1515,11 +1838,22 @@ pub fn icon(p: &Painter, c: Pos2, i: Icon, col: Color32) {
         Icon::Fwd => tri(-4., 8., 6.),
         Icon::PrevErr | Icon::NextErr => {
             let d = if i == Icon::NextErr { 1. } else { -1. };
-            tri(-8. * d, 8. * d, 6.);
-            let o = c + vec2(6. * d, 0.);
-            p.line_segment([o - vec2(4., 4.), o + vec2(4., 4.)], Stroke::new(2., c::red()));
-            p.line_segment([o + vec2(-4., 4.), o + vec2(4., -4.)], Stroke::new(2., c::red()));
+            tri(-7. * d, 10. * d, 7.);
+            p.rect_filled(Rect::from_center_size(c + vec2(6.5 * d, 0.), vec2(3.4, 15.)), 1.7, c::red());
         }
+        Icon::Eye | Icon::Hidden => {
+            sign(p, c, Sign::Eye, col, 0.95);
+            if i == Icon::Hidden {
+                p.line_segment([c + vec2(-7., 7.), c + vec2(7., -7.)], Stroke::new(2., col));
+            }
+        }
+        Icon::Full | Icon::Window => {
+            let (a, b) = if i == Icon::Full { (7., 2.5) } else { (2.5, 7.) };
+            for (x, y) in [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)] {
+                p.add(Shape::line(vec![c + vec2(x * a, y * b), c + vec2(x * a, y * a), c + vec2(x * b, y * a)], s));
+            }
+        }
+        Icon::Leave => sign(p, c, Sign::Back, col, 1.1),
         Icon::Shuffle => {
             for d in [-1., 1.] {
                 p.add(Shape::line(vec![c + vec2(-8., -5. * d), c + vec2(-3., -5. * d), c + vec2(3., 5. * d), c + vec2(8., 5. * d)], s));
