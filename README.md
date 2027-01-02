@@ -15,6 +15,7 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. It cou
 - [Install](#install)
 - [Sign-in](#sign-in)
 - [Your data](#your-data)
+- [AI](#ai)
 - [Risks](#risks)
 - [Build](#build)
 
@@ -48,11 +49,15 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. It cou
 
 *The screenshots show made-up maps and players.*
 
-### Where the numbers come from
+### How the analysis works
 
-- **pp** is counted on your computer with [rosu-pp](https://github.com/MaxOhn/rosu-pp).
-- **Skills** come from your top 100, or from the scores on your computer if you are not signed in. 100 means "as good as your overall top 5". A skill needs 3 plays of its kind.
-- **Mistakes** come from the replay: the HUD plays it again over the map. A single note may differ from the game.
+It is plain math and fixed rules in the code, and it runs on your computer. There is [no AI](#ai) in it.
+
+- **pp** is counted with [rosu-pp](https://github.com/MaxOhn/rosu-pp).
+- **Skills** come from your top 100, or from the scores on your computer if you are not signed in. The HUD compares your best plays of each kind with your overall top 5: 100 means "just as good". Accuracy and Consistency show how little pp you lose to 100s and to misses. A skill needs 3 plays of its kind.
+- **Mistakes** are measured. The HUD plays the replay again by the rules of osu!stable and compares every press with the note: "hit 45 ms early", "missed by 12 px". A single note may differ from the game.
+- **Labels on maps**, such as Aim or Streams, come from the notes in the map file: distances, rhythm, length, AR, OD and CS. A map that is not downloaded is judged by its numbers only.
+- **Map picks** are maps of your level that fit the goal and your filters, sorted by these labels.
 
 ## Install
 
@@ -132,7 +137,9 @@ The code of the server is open: [server/worker.js](server/worker.js). You can al
 
 ### What the HUD reads on your computer
 
-- **The osu! folder**: maps, skins, replays, scores, collections and the osu! settings file. From the settings it takes only the Songs folder, volume, background dim, skin, cursor size and map hitsounds. That file can also hold your saved osu! login: the HUD skips that line, and does not keep, use or send it.
+- **The osu! folder**: maps, skins, replays, scores and collections.
+- **The osu! settings file**, `osu!.<Windows user>.cfg`: the HUD looks for 8 settings by name and takes only them: Songs folder, three volumes, background dim, skin, cursor size and map hitsounds.
+- **Your saved osu! login is not used.** If you let osu! remember you, the same file holds your user name and a [hashed password](https://osu.ppy.sh/wiki/en/Client/Program_files/User_configuration_file). The HUD skips these lines. It does not save them, write them to the log or send them anywhere. Do not share this file with anyone.
 - **Downloads**: `.osz` files, to find maps that you have downloaded but not installed.
 - **The memory of osu!**: the map, score and state of the game. The HUD only reads it and never changes it.
 - **Keys**: in Fullscreen mode, key presses of the osu! window, to notice the shortcuts. In Borderless mode, only the shortcuts and what you type into the overlay. Key presses are not saved or sent.
@@ -161,6 +168,11 @@ Logs stay on your computer. If you attach `log.txt` to an issue, look through it
 - All addresses are in the code: [api.rs](src/api.rs) and [social.rs](src/social.rs) for osu! and chat, [web.rs](src/web.rs), [pp.rs](src/pp.rs), [images.rs](src/images.rs) and [launcher.rs](src/launcher.rs) for maps, pictures and previews, [update.rs](src/update.rs) for GitHub, [cloud.rs](src/cloud.rs) and [share.rs](src/share.rs) for replays.
 - Resource Monitor in Windows, tab Network, shows the connections of `osu-hud.exe` while it runs.
 - You can [build](BUILD.md) the program from this code.
+
+## AI
+
+- **There is no AI in the program.** It runs no AI model and connects to no AI service. It does not collect your scores, replays or messages for AI, and does not send them to one. [How the analysis works](#how-the-analysis-works) is described above.
+- **AI helped to make the program.** The code, the texts and the website were written with an AI assistant, Claude. The author decides what the HUD does and tests it in the game. The hit rules are also checked against real replays, see [BUILD.md](BUILD.md).
 
 ## Risks
 
