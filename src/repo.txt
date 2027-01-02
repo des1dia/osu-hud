@@ -1,1 +1,1 @@
-des1dia/osu-hub
+des1dia/osu-hud

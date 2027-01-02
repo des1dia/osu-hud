@@ -325,12 +325,12 @@ mod tests {
         let (w, h, fps, count) = (1280usize, 720usize, 60, 300);
         let ctx = egui::Context::default();
         theme::apply(&ctx);
-        let p = crate::player::Prefs { dim: std::env::var("HUD_DIM").map_or(0.6, |d| d.parse().unwrap()), ..Default::default() };
+        let p = crate::player::Prefs { dim: std::env::var("HUD_DIM").map_or(0.6, |d| d.parse().unwrap()), skin: std::env::var("HUD_SKIN").unwrap_or_default(), ..Default::default() };
         let map = std::path::PathBuf::from(map);
         let osu = map.ancestors().nth(3).unwrap().to_path_buf();
         let l = view::load(view::Play::Auto(0), map, osu.clone(), p.clone()).unwrap();
         let mut v = view::View::new(&ctx, l, Audio::offline(), osu, &p);
-        let a = v.bounds().0 + 6000.;
+        let a = v.bounds().0 + std::env::var("HUD_AT").map_or(6000., |d| d.parse().unwrap());
         let step = v.film(1., a) * 1000. / fps as f64;
         let mut soft = notice::Soft::default();
         let mut f = std::io::BufWriter::new(std::fs::File::create("/tmp/film.rgba").unwrap());

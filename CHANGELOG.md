@@ -1,5 +1,14 @@
 # Changelog
 
+## 8.6.1
+
+### Fixed
+- **Spinners in replays and autoplay use your skin.** Before, every skin got the same large circle with three lines. Both sets of pictures work, the old one (`spinner-circle`, `spinner-background`, `spinner-metre`) and the new one (`spinner-top`, `spinner-middle` and others), with the spin and clear signs. A skin without a spinner gets a smaller, plain one.
+
+### Changed
+- From the osu! settings file the HUD keeps only the lines it needs: Songs folder, volume, background dim, skin, cursor size and map hitsounds. Everything else, such as a saved login, is skipped at once.
+- README: every address the HUD connects to, what it gets, and what the HUD reads and saves.
+
 ## 8.6.0
 
 ### Added

@@ -85,8 +85,10 @@ pub fn detect_dir() -> Option<PathBuf> {
     c.extend(["C:\\osu!", "D:\\osu!", "E:\\osu!", "C:\\Games\\osu!", "D:\\Games\\osu!"].map(PathBuf::from));
     c.into_iter().find(|d| d.join("osu!.db").exists() || d.join("osu!.exe").exists())
 }
+/// What the HUD takes from the settings of osu!. The file can also hold the saved login of the player: that and everything else is skipped.
+const WANTED: [&str; 8] = ["BeatmapDirectory", "VolumeUniversal", "VolumeMusic", "VolumeEffect", "DimLevel", "CursorSize", "IgnoreBeatmapSamples", "Skin"];
 /// osu! settings: the newest osu!.<user>.cfg.
-pub fn settings(dir: &Path) -> HashMap<String, String> {
+pub fn settings(dir: &Path) -> HashMap<&'static str, String> {
     let mut cfg: Vec<PathBuf> = fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -98,8 +100,22 @@ pub fn settings(dir: &Path) -> HashMap<String, String> {
         .map(|e| e.path())
         .collect();
     cfg.sort_by_key(|p| std::cmp::Reverse(mtime(p)));
-    let text = cfg.first().and_then(|p| fs::read(p).ok()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    text.lines().filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned())).collect()
+    cfg.first().and_then(|p| fs::File::open(p).ok()).map(wanted).unwrap_or_default()
+}
+/// Goes through the file line by line, keeps the lines we need and stops after the last of them.
+fn wanted(f: impl std::io::Read) -> HashMap<&'static str, String> {
+    use std::io::BufRead;
+    let (mut f, mut line, mut out) = (std::io::BufReader::with_capacity(256, f), vec![], HashMap::new());
+    while out.len() < WANTED.len() && f.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        if let Some(i) = line.iter().position(|b| *b == b'=')
+            && let Some(k) = WANTED.iter().find(|k| k.as_bytes() == line[..i].trim_ascii())
+        {
+            out.insert(*k, String::from_utf8_lossy(&line[i + 1..]).trim().to_owned());
+        }
+        line.fill(0);
+        line.clear();
+    }
+    out
 }
 /// The Songs folder can be elsewhere: the path is in the settings.
 pub fn detect_songs(dir: &Path) -> PathBuf {

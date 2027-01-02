@@ -13,6 +13,28 @@ use std::{
 
 const NAMES: [&str; 14] = ["hitcircle", "hitcircleoverlay", "approachcircle", "sliderstartcircle", "sliderstartcircleoverlay", "sliderb", "sliderfollowcircle", "reversearrow", "hit0", "hit50", "hit100", "cursor", "cursormiddle", "cursortrail"];
 
+/// The two sets of spinner pictures. The game never mixes them.
+const OLD: [&str; 6] = ["spinner-background", "spinner-circle", "spinner-metre", "spinner-approachcircle", "spinner-spin", "spinner-clear"];
+const NEW: [&str; 8] = ["spinner-top", "spinner-bottom", "spinner-middle", "spinner-middle2", "spinner-glow", "spinner-approachcircle", "spinner-spin", "spinner-clear"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Spin {
+    /// The skin has no spinner: we draw our own.
+    #[default]
+    Own,
+    Old,
+    New,
+}
+/// Which set the game takes. A background always means the old one.
+fn spin(has: impl Fn(&str) -> bool, version: f32) -> Spin {
+    let new = NEW[..5].iter().any(|n| has(n));
+    match has(OLD[0]) || has(OLD[1]) && (version < 2. || !new) {
+        true => Spin::Old,
+        false if new => Spin::New,
+        false => Spin::Own,
+    }
+}
+
 #[derive(Default)]
 pub struct Skin {
     img: HashMap<String, (ColorImage, Vec2)>,
@@ -22,6 +44,11 @@ pub struct Skin {
     pub track: Option<[u8; 3]>,
     pub overlay_above: bool,
     pub overlap: f32,
+    pub spin: Spin,
+    /// The tint of the background of an old spinner.
+    pub spin_back: [u8; 3],
+    /// The top bar of an old spinner does not blink.
+    pub spin_calm: bool,
     sounds: HashMap<String, Arc<Sample>>,
     dir: Option<PathBuf>,
     map: Option<PathBuf>,
@@ -91,10 +118,13 @@ fn spare(name: &str) -> Option<(ColorImage, Vec2)> {
 }
 impl Skin {
     pub fn load(dir: Option<PathBuf>, map: Option<PathBuf>) -> Self {
-        let mut s = Self { border: [255; 3], overlay_above: true, overlap: -2., dir, map, ..Default::default() };
+        let mut s = Self { border: [255; 3], overlay_above: true, overlap: -2., spin_back: [100; 3], dir, map, ..Default::default() };
         let mut prefix = "default".to_owned();
         if let Some(d) = s.dir.clone() {
-            let ini = fs::read(d.join("skin.ini")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+            let ini = fs::read(d.join("skin.ini")).map(|b| String::from_utf8_lossy(&b).into_owned()).ok();
+            // Without the file the newest version counts, without the line in it the first one.
+            let mut version = if ini.is_some() { 1. } else { f32::MAX };
+            let ini = ini.unwrap_or_default();
             let mut combo: Vec<(u8, [u8; 3])> = vec![];
             for (k, v) in ini.lines().filter(|l| !l.trim_start().starts_with("//")).filter_map(|l| l.split_once(':')) {
                 let v = v.trim();
@@ -104,6 +134,9 @@ impl Skin {
                     "hitcircleoverlayabovenumber" | "hitcircleoverlayabovenumer" => s.overlay_above = v != "0",
                     "sliderborder" => s.border = rgb(v).unwrap_or([255; 3]),
                     "slidertrackoverride" => s.track = rgb(v),
+                    "version" => version = v.split("//").next().unwrap_or_default().trim().parse().unwrap_or(f32::MAX),
+                    "spinnerbackground" => s.spin_back = rgb(v).unwrap_or([100; 3]),
+                    "spinnernoblink" => s.spin_calm = v.starts_with('1'),
                     c if c.starts_with("combo") => combo.extend(c[5..].parse().ok().zip(rgb(v))),
                     _ => {}
                 }
@@ -114,6 +147,17 @@ impl Skin {
                 let alt = format!("{n}{}", if n == "sliderb" { "0" } else { "-0" });
                 if let Some(i) = read(&d, &alt).or_else(|| read(&d, n)) {
                     s.img.insert(n.into(), i);
+                }
+            }
+            s.spin = spin(|n| ["", "@2x"].iter().any(|x| d.join(format!("{n}{x}.png")).exists()), version);
+            let set: &[&str] = match s.spin {
+                Spin::Own => &[],
+                Spin::Old => &OLD,
+                Spin::New => &NEW,
+            };
+            for n in set {
+                if let Some(i) = read(&d, n) {
+                    s.img.insert((*n).into(), i);
                 }
             }
             for i in 0..10 {
@@ -252,6 +296,16 @@ pub fn slider(path: &[egui::Pos2], radius: f32, k: f32, track: [u8; 3], border: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spinner_sets() {
+        let of = |l: &[&str], v: f32| spin(|n| l.contains(&n), v);
+        assert_eq!(of(&["hitcircle", "spinner-approachcircle", "spinner-clear"], 2.), Spin::Own);
+        assert_eq!(of(&["spinner-circle"], 2.5), Spin::Old);
+        assert_eq!(of(&["spinner-top", "spinner-middle2"], 2.), Spin::New);
+        assert_eq!(of(&["spinner-glow", "spinner-circle"], 2.), Spin::New, "the circle is for taiko here");
+        assert_eq!(of(&["spinner-top", "spinner-circle"], 1.), Spin::Old);
+        assert_eq!(of(&["spinner-top", "spinner-circle", "spinner-background"], 2.7), Spin::Old);
+    }
     #[test]
     fn slider_body() {
         let (i, r) = slider(&[egui::pos2(100., 100.), egui::pos2(200., 100.)], 32., 2., [200, 0, 0], [255; 3]);

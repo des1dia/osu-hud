@@ -8,7 +8,7 @@ use crate::{
     mods,
     osr::{self, Frame, Head, K1, K2, M1, M2},
     player::Prefs,
-    skin::{self, Skin},
+    skin::{self, Skin, Spin},
     theme::*,
     ui::{clock, cut, seg, stats},
 };
@@ -676,24 +676,12 @@ impl View {
             let gone = st.done.map_or(ob.end() + l.map.win[2] as f64, |d| d.0);
             match &ob.kind {
                 Kind::Spinner { end } => {
-                    if t > end + 250. {
-                        continue;
+                    let show = l.map.fade / 2.;
+                    let f = ((t - ob.t + show) / show).clamp(0., 1.) * (1. - ((t - end) / 240.).clamp(0., 1.));
+                    if f > 0. {
+                        let w = Wheel { start: ob.t, end: *end, t, turn: turned(&st.spin, st.need, t), need: st.need, hd, f: f as f32 };
+                        wheel(&painter, &ctx, &mut l.skin, &w, k, &at);
                     }
-                    let f = a * (1. - ((t - end) / 250.).clamp(0., 1.) as f32);
-                    let c = at(ob.pos);
-                    let ang = st.spin.partition_point(|s| s.0 <= t).checked_sub(1).map_or(0., |n| st.spin[n].1);
-                    let rr = 170. * k;
-                    painter.circle_filled(c, rr, alpha(c::ink(), f * 0.75));
-                    painter.circle_stroke(c, rr, Stroke::new(3. * k, alpha(c::accent(), f)));
-                    for n in 0..3 {
-                        let v = Vec2::angled(ang + n as f32 * std::f32::consts::TAU / 3.);
-                        painter.line_segment([c + v * 24. * k, c + v * rr * 0.92], Stroke::new(5. * k, alpha(c::text(), f * 0.8)));
-                    }
-                    let left = 1. - ((t - ob.t) / (end - ob.t).max(1.)).clamp(0., 1.) as f32;
-                    painter.circle_stroke(c, rr * left.max(0.05), Stroke::new(2. * k, alpha(c::blue(), f)));
-                    let turns = st.spin.partition_point(|s| s.0 <= t);
-                    let sum: f32 = st.spin[..turns].windows(2).map(|w| (w[1].1 - w[0].1).abs()).sum::<f32>() / std::f32::consts::TAU;
-                    painter.text(c + vec2(0., rr + 16. * k), Align2::CENTER_CENTER, format!("{sum:.1} / {:.1} spins", st.need), num(17. * k), alpha(c::text(), f));
                 }
                 _ => {
                     let head = st.head.or(st.done.map(|d| (d.0, d.1 != Res::Miss)));
@@ -1364,6 +1352,117 @@ fn number(p: &Painter, ctx: &egui::Context, s: &mut Skin, n: u32, c: Pos2, k: f3
         x += (z.x - s.overlap) * k;
     }
 }
+/// How far a spinner is at some moment.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Turn {
+    angle: f32,
+    /// Full turns in any direction.
+    sum: f32,
+    /// When there were enough of them.
+    full: Option<f64>,
+}
+fn turned(spin: &[(f64, f32)], need: f32, t: f64) -> Turn {
+    let n = spin.partition_point(|s| s.0 <= t);
+    let mut o = Turn { full: spin.first().filter(|_| n > 0 && need <= 0.).map(|s| s.0), ..Default::default() };
+    for w in spin[..n].windows(2) {
+        o.sum += (w[1].1 - w[0].1).abs() / std::f32::consts::TAU;
+        if o.full.is_none() && o.sum >= need {
+            o.full = Some(w[1].0);
+        }
+    }
+    if let Some(a) = spin[..n].last() {
+        // Replays have 60 steps a second, the screen can have more.
+        let b = spin.get(n).unwrap_or(a);
+        o.angle = a.1 + (b.1 - a.1) * ((t - a.0) / (b.0 - a.0).max(1.)).clamp(0., 1.) as f32;
+    }
+    o
+}
+struct Wheel {
+    start: f64,
+    end: f64,
+    t: f64,
+    turn: Turn,
+    need: f32,
+    hd: bool,
+    /// How visible it is.
+    f: f32,
+}
+/// A spinner from the skin, laid out like in the game: a screen of 640x480 with the centre at 320, 248 and pictures made for 1024x768.
+fn wheel(p: &Painter, ctx: &egui::Context, skin: &mut Skin, w: &Wheel, k: f32, at: &dyn Fn(Pos2) -> Pos2) {
+    const PX: f32 = 0.625;
+    let (f, t) = (w.f, w.t);
+    let place = |x: f32, y: f32| at(pos2(x - 64., y - 56.));
+    let c = place(320., 248.);
+    let far = if w.need > 0. { (w.turn.sum / w.need).min(1.) } else { 1. };
+    let past = ((t - w.start) / (w.end - w.start).max(1.)).clamp(0., 1.) as f32;
+    let put = |skin: &mut Skin, name: &str, c: Pos2, z: f32, a: f32, tint: Color32| {
+        let Some((x, s)) = skin.tex(ctx, name) else { return };
+        let mut m = Mesh::with_texture(x.id());
+        m.add_rect_with_uv(Rect::from_center_size(c, s * PX * k * z), Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), tint);
+        m.rotate(egui::emath::Rot2::from_angle(a), c);
+        p.add(Shape::mesh(m));
+    };
+    let white = alpha(Color32::WHITE, f);
+    let ang = w.turn.angle;
+    match skin.spin {
+        Spin::Own => {
+            let r = 120. * k;
+            p.circle(c, r, alpha(c::ink(), f * 0.6), Stroke::new(2. * k, alpha(c::text(), f * 0.35)));
+            for n in 0..24 {
+                let v = Vec2::angled(ang + n as f32 * std::f32::consts::TAU / 24.);
+                let (z, q) = if n % 6 == 0 { (0.86, 0.9) } else { (0.92, 0.35) };
+                p.line_segment([c + v * r * z, c + v * r * 0.97], Stroke::new(2. * k, alpha(c::text(), f * q)));
+            }
+            p.circle_filled(c, 4. * k, alpha(c::text(), f));
+            if !w.hd {
+                p.circle_stroke(c, r * (1. - past).max(0.05), Stroke::new(2. * k, alpha(c::accent(), f)));
+            }
+        }
+        Spin::New => {
+            let z = 0.8 + 0.2 * (1. - (1. - far) * (1. - far));
+            let top = if skin.tex(ctx, "spinner-middle2").is_some() { ang / 2. } else { ang };
+            // Light is added to what is below: no opacity of its own.
+            let light = |v: f32| (v * far * f) as u8;
+            put(skin, "spinner-glow", c, z, 0., Color32::from_rgba_premultiplied(light(3.), light(151.), light(255.), 0));
+            put(skin, "spinner-bottom", c, z, top / 3., white);
+            put(skin, "spinner-top", c, z, top, white);
+            put(skin, "spinner-middle2", c, z, ang, white);
+            let red = ((1. - past) * 255.) as u8;
+            put(skin, "spinner-middle", c, z, 0., alpha(Color32::from_rgb(255, red, red), f));
+        }
+        Spin::Old => {
+            let [r, g, b] = skin.spin_back;
+            put(skin, "spinner-background", c, 1., 0., alpha(Color32::from_rgb(r, g, b), f));
+            put(skin, "spinner-circle", c, 1., ang, white);
+            if let Some((x, s)) = skin.tex(ctx, "spinner-metre") {
+                // Ten bars. The next one blinks, the more often the closer it is.
+                let n = if skin.spin_calm { far * 100. } else { (far * 100.).min(99.) };
+                let luck = ((t / 17.) as i64 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 54;
+                let bars = (n / 10.).floor() + (!skin.spin_calm && (luck as f32) < (n % 10.) * 102.4) as i32 as f32;
+                const TALL: f32 = 692. * PX;
+                let (hide, tall) = (TALL * (1. - bars / 10.), s.y * PX);
+                if hide < tall {
+                    let b = Rect::from_min_max(place(0., 29. + hide), place(s.x * PX, 29. + tall));
+                    p.image(x.id(), b, Rect::from_min_max(pos2(0., hide / tall), pos2(1., 1.)), white);
+                }
+            }
+        }
+    }
+    if skin.spin != Spin::Own {
+        if !w.hd && t < w.end {
+            put(skin, "spinner-approachcircle", c, 1.86 + (0.1 - 1.86) * past, 0., white);
+        }
+        let hide = w.turn.full.map_or(w.end - 400f64.min(w.end - w.start), |x| x.min(w.end));
+        put(skin, "spinner-spin", place(320., 364.), 1., 0., alpha(Color32::WHITE, f * (1. - ((t - hide) / 200.).clamp(0., 1.) as f32)));
+        if let Some(q) = w.turn.full.map(|x| (t - x) as f32) {
+            let out = |x: f32| 1. - (1. - x.clamp(0., 1.)).powi(2);
+            let z = if q < 240. { 2. - 1.2 * out(q / 240.) } else { 0.8 + 0.2 * ((q - 240.) / 160.).min(1.) };
+            put(skin, "spinner-clear", place(320., 144.), z, 0., alpha(Color32::WHITE, f * out(q / 200.)));
+        }
+    }
+    let y = if skin.spin == Spin::Own { 248. + 138. } else { 438. };
+    p.text(place(320., y), Align2::CENTER_CENTER, format!("{:.1} / {:.1} spins", w.turn.sum, w.need), num(17. * k), alpha(c::text(), f));
+}
 fn arrow(p: &Painter, tex: Option<(TextureHandle, Vec2)>, c: Pos2, a: f32, size: Vec2, tint: Color32) {
     if let Some((t, z)) = tex {
         let mut m = Mesh::with_texture(t.id());
@@ -1454,4 +1553,17 @@ fn even_trail() {
         assert!(l.iter().all(|p| (0.0..=1.).contains(&p.1)));
     }
     assert!(trail(&[Frame { t: 0, x: 9., y: 9., keys: 0 }; 2], 400., 5.).is_empty());
+}
+#[cfg(test)]
+#[test]
+fn spinner_turns() {
+    use std::f32::consts::TAU;
+    // Two turns forward, one back, a step every 100 ms.
+    let s: Vec<(f64, f32)> = [0., 0.5, 1., 1.5, 2., 1.5, 1.].iter().enumerate().map(|(i, a)| (1000. + i as f64 * 100., a * TAU)).collect();
+    assert_eq!(turned(&s, 2., 900.), Turn::default());
+    let o = turned(&s, 2., 1150.);
+    assert!((o.angle - 0.75 * TAU).abs() < 1e-4 && (o.sum - 0.5).abs() < 1e-4 && o.full.is_none());
+    let o = turned(&s, 2., 5000.);
+    assert!((o.angle - TAU).abs() < 1e-4 && (o.sum - 3.).abs() < 1e-4);
+    assert_eq!((o.full, turned(&s, 0., 1000.).full, turned(&[], 1., 5.)), (Some(1400.), Some(1000.), Turn::default()));
 }

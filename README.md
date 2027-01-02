@@ -1,6 +1,6 @@
 # osu! HUD
 
-An overlay and a launcher for **osu!stable** on Windows, written in Rust. pp counter, skill analysis, map picks, replays with your mistakes, autoplay and a map trainer in one program.
+An overlay and a launcher for **osu!stable** on Windows, written in Rust. It counts pp, shows your strong and weak skills, picks maps for you and plays your replays with every mistake marked.
 
 **[Download the latest version](../../releases/latest)** and take `osu-HUD.zip`. "Source code" is not the program.
 
@@ -8,54 +8,168 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. pp cou
 
 ![The overlay: skills, session, map picks and the pp counter](docs/overlay.png)
 
-## Overlay: Shift + Tab in the game
+> [!NOTE]
+> Your osu! sign-in keys go only to osu!, and the HUD never sees your password. There are no ads and no analytics. Every address the HUD connects to is listed in [Your data](#your-data).
 
-- pp counter during a play, and pp for 95–100% before it. You choose what it shows
-- Strong and weak skills, lost pp and plays worth a retry
-- Map picks for one goal: training, weak spots, farm, warm-up or challenge. Filters: skills, mods, stars, length, BPM, AR, OD, CS
-- Labels on every map: what it trains and why it was picked
-- Map pools with your own names. Ctrl + PageDown and Ctrl + PageUp switch maps in song select
-- Your form today and every play of the session, multiplayer too
-- The last play: where you missed and why, one click to watch or practice that moment
-- Panels you can move, resize and pin. Text size and background are set for each panel
+- [Features](#features)
+- [Install](#install)
+- [Sign-in](#sign-in)
+- [Your data](#your-data)
+- [Risks](#risks)
+- [Build](#build)
 
-## Launcher
+## Features
+
+### Overlay: Shift + Tab in the game
+
+| Panel | What it shows |
+| --- | --- |
+| **pp counter** | pp during a play, and pp for 95–100% before it. You choose what it shows |
+| **Player** | Strong and weak skills, lost pp, plays worth a retry, progress by week |
+| **Session** | Your form today and every play of the session, multiplayer too |
+| **Maps** | Picks for one goal: training, weak spots, farm, warm-up or challenge. Also search, maps you have not played for a long time, and your own pools |
+| **Current map** | What the map trains. After a play: where you missed and why, one click to watch or practice that moment |
+
+- Filters for map picks: skills, mods, stars, length, BPM, AR, OD and CS. Every map says what it trains and why it was picked.
+- Ctrl + PageDown and Ctrl + PageUp in song select switch the maps of a pool. Pools also become osu! collections.
+- You can move, resize and pin every panel, and set its text size and background.
+
+### Launcher
 
 | | |
 | --- | --- |
 | ![Maps](docs/maps.png) **Maps.** Search like `stars>5 bpm>180 length<2:00`, by artist, mapper, tag, genre and play style | ![Nostalgia](docs/nostalgia.png) **Nostalgia.** Random maps you have not played for months or years |
 | ![Trainer](docs/trainer.png) **Trainer.** A copy of a map with another speed, AR, OD, CS and HP. **Practice** loops a hard part at 75, 90 and 100% speed | ![Replay viewer](docs/replay.png) **Replays.** Your skin, every mistake with its cause, slow motion, loops and MP4 export up to 1440p and 120 fps |
 
-**Send a replay to a friend** in two clicks, right after a play. They get a code in the osu! chat, and their HUD turns it into a Download button, even if yours is already closed. Only real osu! replays can be sent and received.
-
-Also: autoplay of a map before you play it, mistakes that repeat in many replays, a music player with your maps, friends and chat with notifications, 6 backgrounds and any accent color.
+- **Send a replay to a friend** in two clicks, right after a play. They get a code in the osu! chat, and their HUD turns it into a Download button.
+- **Autoplay** shows a map before you play it, with a list of its hard parts.
+- **My mistakes** finds what goes wrong again and again in many replays.
+- A music player with your maps, friends and chat with notifications, 6 backgrounds and any accent color.
 
 *The screenshots show made-up maps and players.*
 
+### Where the numbers come from
+
+- **pp** is counted on your computer with [rosu-pp](https://github.com/MaxOhn/rosu-pp).
+- **Skills** come from your top 100, or from the scores on your computer if you are not signed in. 100 means "as good as your overall top 5". A skill needs 3 plays of its kind.
+- **Mistakes** come from the replay: the HUD plays it again over the map. A single note may differ from the game.
+
 ## Install
+
+You need Windows 10 or 11, 64-bit, and osu!stable. osu!lazer is not supported.
 
 1. Download `osu-HUD.zip` and unpack it into a normal folder, not into Program Files.
 2. Run `osu-hud.exe` and follow the first setup.
 3. Press Play. In the game, press Shift + Tab.
 
-Sign-in is optional. It adds your top 100, search over all maps, friends and chat.
+While you play, the launcher waits in the tray. Trainer and Watch autoplay from the overlay open in it.
 
-The launcher looks for a new version on GitHub and installs it in one click. It accepts only versions signed by the author.
+**Updates.** The launcher looks for a new version on GitHub and installs it when you press Update. It accepts only versions signed by the author.
 
-While you play, the launcher waits in the tray. Trainer and Watch autoplay from the overlay open in it. "Start with osu!" keeps one small `osu-hud` process that waits for the game; "Close everything" in the tray menu ends it too.
+**Start with osu!** is off until you turn it on. It adds one small `osu-hud` process to Windows startup, and that process waits for the game. "Close everything" in the tray menu ends it too.
 
-## Good to know
+## Sign-in
 
-- osu! has not approved this program. **Fullscreen** mode attaches to the game, like the Steam overlay does, so the risk is yours. **Borderless or windowed** mode is a separate transparent window.
-- The HUD reads the memory of osu! and never changes it. While the overlay is open, it also reads the mouse wheel from Windows, for mice whose wheel the game does not pass on.
-- To open a map, the HUD types its number into the song select search. It never types during a play. You can turn this off in Settings.
-- Windows may show a SmartScreen warning, because the program has no paid code-signing certificate.
-- Replays you send wait for your friend on a small [server](server/README.md) of this project at Cloudflare, encrypted, for 14 days. If it does not answer, they go from HUD to HUD through a relay of [iroh](https://github.com/n0-computer/iroh). Your friend does not see your IP address, Cloudflare and the relay do. Without sharing, the HUD talks only to osu! and GitHub.
-- Maps made with Trainer and Practice are unranked.
-- osu!lazer is not supported.
-- Settings and logs are in `%APPDATA%\osu-hud-rs`.
+Sign-in is optional. It adds your top 100, search over all maps, genres, friends and chat. The overlay, replays, Trainer and autoplay work without it.
 
-The full guide is in [README.txt](package/README.txt). It is also in the archive.
+1. In the launcher open Settings and press Set up sign-in.
+2. In your osu! settings create an OAuth application with any name. Paste the Callback URL that the launcher shows.
+3. Copy Client ID and Client Secret into the launcher.
+4. Press Sign in with browser and confirm on the osu! website.
+
+Why your own application? osu! gives chat access only to an application that belongs to you. It also means that there is no shared key and no server between you and osu!.
+
+## Your data
+
+In short:
+
+- **Your account is between you and osu!**. You sign in on osu.ppy.sh in your browser. The sign-in keys are on your computer and go only to osu!.
+- **Your scores and statistics are counted on your computer.** They are not sent to the author or to anyone else.
+- **Only a replay that you send to a friend goes to other servers**, and it is encrypted before that.
+- **No analytics, no ads, no automatic crash reports.**
+
+### Where the HUD connects
+
+| Address | When | What it gets |
+| --- | --- | --- |
+| `osu.ppy.sh` | While the program runs | Requests for recent maps and map files. After sign-in also your keys, to load your profile, top 100, friends and chat |
+| `notify.ppy.sh` | After sign-in with chat | Your access key. This is the chat server of osu! |
+| `assets.ppy.sh`, `a.ppy.sh`, `b.ppy.sh` | When there is a picture or a preview to load | Requests for map covers, avatars and song previews. No keys |
+| `api.github.com`, `github.com` | When the launcher starts, every 6 hours, and when you press Update | Requests for the newest version and its file. Nothing about your account |
+| `osu-hud.des1dia.workers.dev` | When you send a replay, take it back, or download one from a friend | An encrypted replay. This server belongs to the author and runs at Cloudflare. No osu! keys |
+| `*.relay.n0.iroh.link`, `dns.iroh.link` | While you have shared replays, and when a download is not on the server above | The spare way for replays: a relay of [iroh](https://github.com/n0-computer/iroh). It gets encrypted data and a random ID of your HUD. No osu! keys |
+| `localhost:24055` | During sign-in, up to 3 minutes | The answer of osu! from your browser. This is your own computer, and other computers cannot reach it |
+
+Like any website, each of these servers sees your IP address. A friend who gets your replay does not.
+
+Links that you click, such as a map page, open in your browser.
+
+### What the HUD may do in your osu! account
+
+osu! shows these permissions when you sign in:
+
+| Permission | What the HUD does with it |
+| --- | --- |
+| `public` | Searches maps, loads scores and replays |
+| `identify` | Loads your name, rank and pp |
+| `friends.read` | Shows your friends and who is online |
+| `chat.read` | Shows messages |
+| `chat.write` | Sends the messages you write and the codes of replays you send |
+| `chat.write_manage` | Opens chats, joins and leaves channels |
+
+They give no access to your password, and the HUD cannot change your profile, friends or scores with them.
+
+### When you send a replay
+
+- An osu! replay file contains your player name, the result, the date, and your cursor and keys during that play. The HUD adds nothing to it.
+- The HUD encrypts the file on your computer. The key is only in the chat message, so the server and the relay cannot read the replay.
+- The message goes through the osu! chat. Everyone who has the code can download the replay.
+- The server deletes the replay after 14 days. Settings, Stop sharing takes everything back earlier.
+- The server keeps no request logs: they are turned off.
+- While a replay is shared and your HUD runs, it stays connected to the relay, so that the spare way works.
+
+The code of the server is open: [server/worker.js](server/worker.js). You can also [run your own](server/README.md).
+
+### What the HUD reads on your computer
+
+- **The osu! folder**: maps, skins, replays, scores, collections and the osu! settings file. From the settings it takes only the Songs folder, volume, background dim, skin, cursor size and map hitsounds. That file can also hold your saved osu! login: the HUD skips that line, and does not keep, use or send it.
+- **Downloads**: `.osz` files, to find maps that you have downloaded but not installed.
+- **The memory of osu!**: the map, score and state of the game. The HUD only reads it and never changes it.
+- **Keys**: in Fullscreen mode, key presses of the osu! window, to notice the shortcuts. In Borderless mode, only the shortcuts and what you type into the overlay. Key presses are not saved or sent.
+- **The mouse wheel**, while the overlay is open, for mice whose wheel the game does not pass on.
+
+### What the HUD saves
+
+| Where | What |
+| --- | --- |
+| `%APPDATA%\osu-hud-rs` | Settings, pools, map covers, your top 100, replays from friends and logs |
+| `auth.bin` in the same folder | Client ID, Client Secret and sign-in keys, encrypted by Windows for your Windows user |
+| The osu! folder | Your pools in `collection.db`, with a backup before every change. Replays that you save. Maps from Trainer and Practice, as separate sets |
+| `Videos\osu! HUD` | Videos that you export |
+
+Logs stay on your computer. If you attach `log.txt` to an issue, look through it first: paths in it can contain your Windows user name.
+
+### Delete everything
+
+1. In Settings press Stop sharing and Sign out, and turn off "Start with osu!".
+2. Close the HUD with "Close everything" in the tray menu.
+3. Delete the program folder and `%APPDATA%\osu-hud-rs`.
+4. Delete the OAuth application in your osu! settings.
+
+### Check it yourself
+
+- All addresses are in the code: [api.rs](src/api.rs) and [social.rs](src/social.rs) for osu! and chat, [web.rs](src/web.rs), [pp.rs](src/pp.rs), [images.rs](src/images.rs) and [launcher.rs](src/launcher.rs) for maps, pictures and previews, [update.rs](src/update.rs) for GitHub, [cloud.rs](src/cloud.rs) and [share.rs](src/share.rs) for replays.
+- Resource Monitor in Windows, tab Network, shows the connections of `osu-hud.exe` while it runs.
+- You can [build](BUILD.md) the program from this code.
+
+## Risks
+
+- **osu! has not approved this program.** Fullscreen mode attaches to the game, like the Steam overlay does, so the risk is yours. Borderless or windowed mode is a separate transparent window.
+- **The HUD types in song select.** To open a map, it types the map number into the search and clears it. It never types during a play. You can turn this off: Settings, "Open a map in osu!", "With a link".
+- **SmartScreen may show a warning**, because the program has no paid code-signing certificate.
+- **Maps made with Trainer and Practice are unranked.**
+
+The full guide is in [README.txt](package/README.txt). It is also in the archive. Questions and bugs: [Issues](../../issues).
 
 ## Build
 

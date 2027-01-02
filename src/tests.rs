@@ -171,8 +171,10 @@ fn library_flow() {
     l.rescan();
     assert_eq!((l.status(40), l.status(50), l.waits()), (Status::Missing, Status::Installed, false));
     assert_eq!(l.source(50, 5, "").and_then(|f| crate::library::auto_file(f, 5)), None, "no autoplay without a song");
-    fs::write(d.join("osu!.me.cfg"), "Username = x\nBeatmapDirectory = Other\n").unwrap();
+    fs::write(d.join("osu!.me.cfg"), "# osu!\r\nUsername = x\r\nPassword = BeatmapDirectory = y\r\nBeatmapDirectory = Other\r\nSkin = a=b \r\nSkinSamples = 1\r\n").unwrap();
     assert!(Library::open(d.clone(), None).songs.ends_with("Other"));
+    let got = crate::library::settings(&d);
+    assert_eq!((got.len(), &*got["Skin"]), (2, "a=b"), "the login and other lines are skipped: {got:?}");
     fs::remove_dir_all(d).unwrap();
 }
 fn sc(id: i32, pp: f32, aim: f32, speed: f32) -> Score {

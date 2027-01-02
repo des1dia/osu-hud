@@ -2,7 +2,7 @@ osu! HUD 8
 
 An overlay and a launcher for osu!stable on Windows. pp counter, session and player analysis,
 map picks, pools, replays with mistakes, autoplay, a map trainer, friends and chat.
-https://github.com/des1dia/osu-hub
+https://github.com/des1dia/osu-hud
 
 
 START
@@ -161,6 +161,8 @@ VIDEO
 GOOD TO KNOW
   The HUD only reads the memory of osu! and never changes it. While the overlay is open, it also
   reads the mouse wheel from Windows, for mice whose wheel the game does not pass on.
+  From the osu! settings file it takes only the Songs folder, volume, background dim, skin, cursor
+  size and map hitsounds. A saved login in that file is skipped.
   To open a map, it types the map number into the song select search and clears it. It never types
   during a map. Turn it off: Settings, "Open a map in osu!", "With a link".
   "Fullscreen" mode attaches to osu!, like the Steam overlay does. osu! has not approved this,
