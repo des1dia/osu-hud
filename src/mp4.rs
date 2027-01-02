@@ -179,6 +179,8 @@ impl Writer {
         avcc.push(1);
         avcc.extend((self.pps.len() as u16).to_be_bytes());
         avcc.extend(&self.pps);
+        // The High profile also names its colors: 4:2:0 with 8 bits.
+        avcc.extend([0xfd, 0xf8, 0xf8, 0]);
         let mut e = vec![0, 0, 0, 0, 0, 0, 0, 1];
         e.extend([0; 16]);
         e.extend(w.to_be_bytes());
@@ -247,7 +249,7 @@ fn track(id: u32, ms: u64, size: (u16, u16), scale: u32, len: u64, step: u32, me
     tkhd.extend(u((size.0 as u32) << 16));
     tkhd.extend(u((size.1 as u32) << 16));
     let mdhd = [&[0; 12][..], &u(scale), &u(len as u32), &[0x55, 0xc4, 0, 0]].concat();
-    let hdlr = [&[0; 8][..], kind, &[0; 12], b"HUD\0"].concat();
+    let hdlr = [&[0; 8][..], kind, &[0; 12], concat!("osu! HUD ", env!("CARGO_PKG_VERSION"), "\0").as_bytes()].concat();
     let n = s.size.len();
     let mut stbl = bx(b"stsd", &[&[0, 0, 0, 0, 0, 0, 0, 1][..], entry].concat());
     stbl.extend(list(b"stts", 1, &mut [[u(n as u32), u(step)].concat()].into_iter()));

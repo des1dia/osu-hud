@@ -169,6 +169,8 @@ VIDEO
     Shape         wide, or vertical for phones
     Size          720p, 1080p or 1440p
     Frames        30, 60 or 120 a second. Most sites show at most 60
+                  1440p vertical, or 1440p with 120 frames, is too heavy for many players:
+                  they skip frames. 1080p and 60 frames are safe
     Quality       Best, or Small file for chats
     Part          the whole map or only the A-B loop
     Motion blur   makes fast movement look smooth at 30 and 60 frames

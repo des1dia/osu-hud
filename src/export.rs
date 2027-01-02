@@ -44,7 +44,8 @@ impl Opts {
 const OPEN: f64 = 0.5;
 /// How often to draw a frame in which the cursor goes this far, in pixels.
 fn times(far: f32) -> usize {
-    (far * OPEN as f32 / 3.).ceil().clamp(1., 12.) as usize
+    // Never fewer than three: otherwise the rings of notes are sharp in one frame and soft in the next.
+    (far * OPEN as f32 / 3.).ceil().clamp(3., 20.) as usize
 }
 /// When to draw the picture `i` of `count`, in frames from the middle of the shutter.
 /// The average is always 0. It was not in 8.7: a frame with a fast cursor was a quarter of a frame late, and all notes jerked.
@@ -190,7 +191,7 @@ fn run(s: Source, o: Opts, j: &Job) -> anyhow::Result<PathBuf> {
                 let part = moment(i, count);
                 let mut raw = egui::RawInput { time: Some((n as f64 + 0.5 + part) / o.fps as f64), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, view_size)), max_texture_side: Some(painter.max_texture_side()), ..Default::default() };
                 raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-                let f = ctx.run_ui(raw, |ui| v.shot(ui, at + step * part, past, &p));
+                let f = ctx.run_ui(raw, |ui| v.shot(ui, at + step * part, at, past, &p));
                 let prims = ctx.tessellate(f.shapes, f.pixels_per_point);
                 unsafe { g.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo)) };
                 painter.clear([w as u32, h as u32], [0., 0., 0., 1.]);
@@ -381,7 +382,7 @@ mod tests {
         for n in 0..count {
             let mut raw = egui::RawInput { time: Some(n as f64 / fps as f64), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))), ..Default::default() };
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.);
-            let o = ctx.run_ui(raw, |ui| v.shot(ui, a + step * n as f64, 0., &p));
+            let o = ctx.run_ui(raw, |ui| v.shot(ui, a + step * n as f64, a + step * n as f64, 0., &p));
             o.textures_delta.set.iter().for_each(|(i, d)| soft.load(*i, d));
             let mut pic = notice::Picture { w, h, px: vec![egui::Color32::BLACK; w * h] };
             for c in ctx.tessellate(o.shapes, o.pixels_per_point) {
@@ -399,7 +400,7 @@ mod tests {
     #[test]
     fn blur() {
         use super::times;
-        assert_eq!((times(0.), times(5.), times(60.), times(900.)), (1, 1, 10, 12));
+        assert_eq!((times(0.), times(5.), times(60.), times(900.)), (3, 3, 10, 20));
         for n in 1..=12 {
             let l: Vec<f64> = (0..n).map(|i| super::moment(i, n)).collect();
             assert!(l.iter().sum::<f64>().abs() < 1e-9 && l.iter().all(|x| x.abs() < 0.25), "{l:?}");

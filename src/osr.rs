@@ -179,19 +179,60 @@ pub fn frames(b: &[u8], h: &Head) -> Result<Vec<Frame>> {
     }
     Ok(out)
 }
+/// Where the cursor is. A replay has about 60 records a second. Straight lines between them make corners, and a fast
+/// cursor then jerks from one to the next, so here it follows a smooth curve through all records.
 pub fn cursor(f: &[Frame], t: f64) -> (egui::Pos2, u8) {
     let i = f.partition_point(|f| f.t as f64 <= t);
     let Some(a) = i.checked_sub(1).map(|i| f[i]) else { return (egui::pos2(f[0].x, f[0].y), 0) };
-    let p = egui::pos2(a.x, a.y);
-    match f.get(i) {
-        Some(b) if b.t > a.t => (p + (egui::pos2(b.x, b.y) - p) * ((t - a.t as f64) / (b.t - a.t) as f64).clamp(0., 1.) as f32, a.keys),
-        _ => (p, a.keys),
+    let at = |f: &Frame| egui::pos2(f.x, f.y);
+    let Some(b) = f.get(i).filter(|b| b.t > a.t) else { return (at(&a), a.keys) };
+    let long = (b.t - a.t) as f32;
+    let k = ((t - a.t as f64) / long as f64).clamp(0., 1.) as f32;
+    let (p, q) = (at(&a), at(b));
+    // The game stood still for a moment: nobody knows the way.
+    if long > 100. {
+        return (p + (q - p) * k, a.keys);
     }
+    let v = (q - p) / long;
+    // The speed in a record: over both its sides, but never so high that the curve would go past the next record.
+    let speed = |far: Option<&Frame>, here: egui::Pos2, time: i64| {
+        let Some(n) = far.filter(|n| (n.t - time).abs() <= 100) else { return v };
+        let d = (time - n.t) as f32;
+        let w = (here - at(n)) / d;
+        let m = (w * d.abs() + v * long) / (d.abs() + long);
+        let most = 3. * w.length().min(v.length());
+        if m.length() > most { m * (most / m.length()) } else { m }
+    };
+    let m0 = speed(f[..i].iter().rev().find(|n| n.t < a.t), p, a.t) * long;
+    let m1 = speed(f[i..].iter().find(|n| n.t > b.t), q, b.t) * long;
+    let (k2, k3) = (k * k, k * k * k);
+    let c = p.to_vec2() * (2. * k3 - 3. * k2 + 1.) + m0 * (k3 - 2. * k2 + k) + q.to_vec2() * (3. * k2 - 2. * k3) + m1 * (k3 - k2);
+    (c.to_pos2(), a.keys)
 }
 
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    #[test]
+    fn curve() {
+        let of = |l: &[(i64, f32, f32)]| l.iter().map(|q| Frame { t: q.0, x: q.1, y: q.2, keys: 0 }).collect::<Vec<_>>();
+        // A spinner: nine records a turn. The cursor stays on the circle and keeps its speed.
+        let round: Vec<(i64, f32, f32)> = (0..40).map(|i| (i * 17, 256. + 100. * (i as f32 * 0.7).cos(), 192. + 100. * (i as f32 * 0.7).sin())).collect();
+        let f = of(&round);
+        let way: Vec<egui::Pos2> = (200..400).map(|t| cursor(&f, t as f64).0).collect();
+        assert!(way.iter().all(|p| (p.distance(egui::pos2(256., 192.)) - 100.).abs() < 1.5), "straight lines miss it by 6");
+        let turn = |w: &[egui::Pos2]| (w[1] - w[0]).normalized().dot((w[2] - w[1]).normalized());
+        assert!(way.windows(3).all(|w| turn(w) > 0.995), "no corners");
+        // Every record is hit exactly.
+        assert!(round.iter().all(|q| cursor(&f, q.0 as f64).0.distance(egui::pos2(q.1, q.2)) < 1e-3));
+        // A flick and a stop: the cursor does not fly past the note, and it does not go back before the start.
+        let f = of(&[(0, 0., 0.), (16, 0., 0.), (33, 60., 0.), (50, 100., 0.), (51, 100., 0.), (67, 100., 0.), (84, 100., 0.)]);
+        let x: Vec<f32> = (0..840).map(|t| cursor(&f, t as f64 / 10.).0.x).collect();
+        assert!(x.windows(2).all(|w| w[1] >= w[0] - 1e-3) && x.iter().all(|x| (0. ..=100.001).contains(x)));
+        // Two records at the same time and a long pause.
+        let f = of(&[(0, 0., 0.), (16, 10., 0.), (16, 20., 0.), (500, 30., 0.)]);
+        assert!((cursor(&f, 258.).0.x - 25.).abs() < 1e-3 && (0..500).all(|t| cursor(&f, t as f64).0.x.is_finite()));
+    }
     pub fn build(h: &Head, f: &[Frame]) -> Vec<u8> {
         let mut b = vec![h.mode];
         let s = |b: &mut Vec<u8>, s: &str| {

@@ -3637,7 +3637,7 @@ dependencies = [
 
 [[package]]
 name = "osu-hud"
-version = "8.8.0"
+version = "8.8.1"
 dependencies = [
  "anyhow",
  "asdf-overlay-client",

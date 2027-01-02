@@ -209,6 +209,8 @@ pub struct View {
     longest: f64,
     /// Time comes from the video writer, not from the sound.
     clock: Option<f64>,
+    /// The moment of the whole frame, when a video draws it several times for the blur. Numbers stand still for it.
+    frame: Option<f64>,
     video: Opts,
     skins: Vec<String>,
     focus: Option<usize>,
@@ -244,7 +246,7 @@ impl View {
     pub fn new(ctx: &egui::Context, l: Loaded, audio: Audio, osu: PathBuf, p: &Prefs) -> Self {
         let longest = l.map.objs.iter().map(|o| o.end() - o.t).fold(0., f64::max) + 1000.;
         audio.load(Slot::Replay, Some(l.track.clone()));
-        let mut v = Self { bg: l.bg.clone().map(|b| ctx.load_texture("replay-bg", b, TextureOptions::LINEAR)), skins: skin::list(&osu), l, audio, osu, bodies: HashMap::new(), speed: 1., tab: Tab::Errors, graph: Graph::Hard, only: 0, full: false, holds: Default::default(), bare: false, place: Shot::Screen, exact: false, hand: Default::default(), undo: Default::default(), calm: (p.look.clone(), 0.), over: None, peek: 0., moved: 0., ab: (None, None), drag: None, used: p.clone(), longest, clock: None, video: Opts::default(), focus: None, reveal: false, auto: false, tour: None, go: 0, diffs: vec![], want: None, drilled: None };
+        let mut v = Self { bg: l.bg.clone().map(|b| ctx.load_texture("replay-bg", b, TextureOptions::LINEAR)), skins: skin::list(&osu), l, audio, osu, bodies: HashMap::new(), speed: 1., tab: Tab::Errors, graph: Graph::Hard, only: 0, full: false, holds: Default::default(), bare: false, place: Shot::Screen, exact: false, hand: Default::default(), undo: Default::default(), calm: (p.look.clone(), 0.), over: None, peek: 0., moved: 0., ab: (None, None), drag: None, used: p.clone(), longest, clock: None, frame: None, video: Opts::default(), focus: None, reveal: false, auto: false, tour: None, go: 0, diffs: vec![], want: None, drilled: None };
         v.l.bg = None;
         v.holds = look::holds(&v.l.frames);
         v.sounds(p);
@@ -342,9 +344,9 @@ impl View {
         }
     }
     #[cfg_attr(not(windows), allow(dead_code))]
-    /// `past`: seconds since the play was over.
-    pub fn shot(&mut self, ui: &mut Ui, t: f64, past: f32, p: &Prefs) {
-        self.clock = Some(t);
+    /// `frame`: the middle of the frame that `t` belongs to, `past`: seconds since the play was over.
+    pub fn shot(&mut self, ui: &mut Ui, t: f64, frame: f64, past: f32, p: &Prefs) {
+        (self.clock, self.frame) = (Some(t), Some(frame));
         let r = ui.ctx().content_rect();
         let scene = if r.height() > r.width() { &p.look.tall } else { &p.look.wide };
         _ = self.field(ui, r, p, scene);
@@ -431,6 +433,17 @@ impl View {
             slow = false;
         }
         o.speed = if slow { self.speed } else { 1. };
+        // Says why before a minute of waiting, not after it.
+        let hint = if o.h == 1440 && (o.tall || o.fps == 120) {
+            Some(("Too heavy for many players: Windows may skip frames. 1080p and 60 frames are safe.", c::amber()))
+        } else if o.fps == 120 {
+            Some(("Needs a 120 Hz screen. TikTok takes at most 60 frames.", c::dim()))
+        } else {
+            None
+        };
+        if let Some((t, c)) = hint {
+            ui.label(RichText::new(t).font(FontId::proportional(13.)).color(c));
+        }
         let (a, b) = o.range.unwrap_or((self.l.start, self.l.end));
         let s = if o.tall { &p.look.tall } else { &p.look.wide };
         let secs = ((b - a) / 1000. / self.l.map.rate() / o.speed) as f32 + if s.result { s.secs } else { 0. };
@@ -914,7 +927,7 @@ impl View {
                     let show = l.map.fade / 2.;
                     let f = ((t - ob.t + show) / show).clamp(0., 1.) * (1. - ((t - end) / 240.).clamp(0., 1.));
                     if f > 0. {
-                        let w = Wheel { start: ob.t, end: *end, t, turn: turned(&st.spin, st.need, t), need: st.need, hd, f: f as f32 };
+                        let w = Wheel { start: ob.t, end: *end, t, turn: turned(&st.spin, st.need, t), count: turned(&st.spin, st.need, self.frame.unwrap_or(t)).sum, need: st.need, hd, f: f as f32 };
                         wheel(&painter, &ctx, &mut l.skin, &w, k, &at);
                     }
                 }
@@ -1033,7 +1046,7 @@ impl View {
             painter.rect_filled(Rect::from_min_max(pos2(r.min.x, r.max.y - 3.), pos2(r.min.x + r.width() * k, r.max.y)), 0., c::accent());
         }
         let l = &mut self.l;
-        let play = look::Play { head: &l.head, map: &l.map, j: &l.j, pp: &l.pp, holds: &self.holds, title: &l.title, version: &l.version, t };
+        let play = look::Play { head: &l.head, map: &l.map, j: &l.j, pp: &l.pp, holds: &self.holds, title: &l.title, version: &l.version, t: self.frame.unwrap_or(t) };
         let boxes = look::paint(&painter, r, scene, &play, &mut l.skin, p.look.skin, None);
         self.point(&painter, r, t, k, scene.explain, at);
         boxes
@@ -1046,9 +1059,7 @@ impl View {
     fn cursor(&mut self, painter: &Painter, ctx: &egui::Context, t: f64, at: impl Fn(Pos2) -> Pos2, k: f32, p: &Prefs) {
         let l = &mut self.l;
         if p.path {
-            let i = l.frames.partition_point(|f| (f.t as f64) < t - 900.);
-            let mut pts: Vec<Pos2> = l.frames[i..].iter().take_while(|f| f.t as f64 <= t).map(|f| at(pos2(f.x, f.y))).collect();
-            pts.push(at(osr::cursor(&l.frames, t).0));
+            let pts: Vec<Pos2> = (0..=180).map(|n| at(osr::cursor(&l.frames, t - 900. + 5. * n as f64).0)).collect();
             for (n, w) in pts.windows(2).enumerate() {
                 painter.line_segment([w[0], w[1]], Stroke::new(2., alpha(c::text(), 0.15 + 0.6 * n as f32 / pts.len() as f32)));
             }
@@ -1781,6 +1792,8 @@ struct Wheel {
     end: f64,
     t: f64,
     turn: Turn,
+    /// The number under it.
+    count: f32,
     need: f32,
     hd: bool,
     /// How visible it is.
@@ -1860,7 +1873,7 @@ fn wheel(p: &Painter, ctx: &egui::Context, skin: &mut Skin, w: &Wheel, k: f32, a
         }
     }
     let y = if skin.spin == Spin::Own { 248. + 138. } else { 438. };
-    p.text(place(320., y), Align2::CENTER_CENTER, format!("{:.1} / {:.1} spins", w.turn.sum, w.need), num(17. * k), alpha(c::text(), f));
+    p.text(place(320., y), Align2::CENTER_CENTER, format!("{:.1} / {:.1} spins", w.count, w.need), num(17. * k), alpha(c::text(), f));
 }
 fn arrow(p: &Painter, tex: Option<(TextureHandle, Vec2)>, c: Pos2, a: f32, size: Vec2, tint: Color32) {
     if let Some((t, z)) = tex {

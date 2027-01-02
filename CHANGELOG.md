@@ -1,5 +1,15 @@
 # Changelog
 
+## 8.8.1
+
+### Fixed
+- **The cursor moves smoothly**, in the viewer and in the video. A replay has about 60 cursor records a second, and the HUD joined them with straight lines. On a fast move the cursor went around corners: a circle on a spinner was a nonagon. Now it follows a curve through all records.
+- Motion blur: the softness of notes no longer changes from frame to frame, and numbers stay sharp.
+- Video files describe their colors completely, as the format asks.
+
+### Added
+- The Video tab says when a size is too heavy for many players: 1440p vertical, or 1440p with 120 frames.
+
 ## 8.8.0
 
 ### Fixed
