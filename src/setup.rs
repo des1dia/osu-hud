@@ -47,6 +47,8 @@ pub struct Setup {
 #[derive(Default)]
 pub struct Local {
     pub dir: PathBuf,
+    /// The player of this osu!.
+    pub player: String,
     pub maps: usize,
     pub error: Option<String>,
     pub supporter: bool,
@@ -150,7 +152,7 @@ fn local(l: &Library) -> Local {
     let mut sets: Vec<LocalSet> = by.into_values().collect();
     sets.iter_mut().for_each(|s| s.set.diffs.sort_by(|a, b| a.stars.total_cmp(&b.stars)));
     sets.sort_by_key(|s| std::cmp::Reverse(s.set.id));
-    Local { dir: l.dir.clone(), maps: l.db.maps.len(), error: l.error.clone(), supporter: l.db.supporter, sets: sets.into(), status: l.known(), full: l.full() }
+    Local { dir: l.dir.clone(), player: l.db.player.clone(), maps: l.db.maps.len(), error: l.error.clone(), supporter: l.db.supporter, sets: sets.into(), status: l.known(), full: l.full() }
 }
 /// The set in this folder, read from its files: osu! has not told about it yet.
 pub fn from_folder(dir: &Path) -> Option<LocalSet> {

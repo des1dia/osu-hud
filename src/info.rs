@@ -3,7 +3,7 @@ use crate::{
     api::Http,
     config,
     images::{self, Images, Job},
-    launcher::rows,
+    reps::rows,
     library::Status,
     mods::{self, DT, EZ, HD, HR, effective},
     pp::{Ask as PpAsk, PpCalc},
@@ -380,7 +380,7 @@ impl Info {
             }
             if !reps.is_empty() {
                 ui.label(RichText::new("Replays on this difficulty").font(bold(15.)));
-                if let Some((i, _)) = rows(ui, images, reps, false) {
+                if let Some((i, _)) = rows(ui, images, reps, false, None) {
                     ask = Some(Ask::Replay(i));
                 }
             }

@@ -102,7 +102,7 @@ pub fn time(s: &str) -> Option<i64> {
 fn text(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
 }
-fn avatar(v: &Value) -> String {
+pub fn avatar(v: &Value) -> String {
     let u = text(v);
     let ok = ["https://a.ppy.sh/", "https://osu.ppy.sh/", "https://assets.ppy.sh/"].iter().any(|p| u.starts_with(p));
     if ok { u } else { String::new() }
@@ -574,6 +574,13 @@ impl Social {
     pub fn new() -> Self {
         Self { tx: None, rx: None, stop: Default::default(), who: Who::default(), social: false, me: 0, people: None, channels: vec![], chats: HashMap::new(), order: vec![], cur: None, tab: Tab::Friends, find: String::new(), live: false, error: None, focus: false, genres: crate::genre::load(), asked: 0, years: HashMap::new(), got: None, found: None, loads: Loads::default(), offers: VecDeque::new(), pings: vec![], told: config::load("told.json"), watch: None }
     }
+    /// Made-up friends for pictures of the pages.
+    #[cfg(feature = "demo")]
+    pub fn pretend(&mut self, n: usize) {
+        let name = |i: usize| ["Mira", "kestrel_", "Nordlys", "Tobi", "paperboat", "Yuna", "Ostrich", "lowfreq", "Ash", "Quill"][i % 10].to_owned();
+        self.people = Some((0..n).map(|i| Person { id: i as i64 + 1, name: name(i), online: i * 3 < n * 2, last: Some(unix() - 4000), avatar: String::new(), country: String::new(), pp: 7000., rank: 1800 * (i as i64 * 7 + 3) }).collect());
+        self.social = true;
+    }
     pub fn poll(&mut self, ctx: &egui::Context, auth: &Auth, visible: bool) -> Option<String> {
         let who = Who { refresh: !auth.refresh.is_empty(), scope: auth.scope.clone() };
         if who != self.who {
@@ -848,6 +855,48 @@ impl Social {
         if let Some((k, n, a)) = hit {
             self.pick(k, &n, &a);
         }
+    }
+    /// Friends who are online now, for the Home page. Returns true to open the Friends page, false to open Settings.
+    pub fn now(&mut self, ui: &mut Ui, images: &mut Images) -> Option<bool> {
+        let n = self.people.as_ref().map_or(0, |p| p.iter().filter(|p| p.online).count());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Friends online").font(bold(16.)));
+            if self.people.is_some() {
+                ui.label(RichText::new(n.to_string()).font(num(16.)).color(if n > 0 { c::green() } else { c::dim() }));
+            }
+        });
+        ui.add_space(4.);
+        let mut say = |t: &str, b: &str| {
+            ui.label(RichText::new(t).color(c::dim()));
+            ui.add_space(4.);
+            !b.is_empty() && ui.button(b).clicked()
+        };
+        if !self.social {
+            return say("Sign in to osu! to see your friends here.", "Set up sign-in").then_some(self.who.refresh);
+        }
+        let Some(l) = &self.people else {
+            say(self.error.as_deref().unwrap_or("Loading…"), "");
+            return None;
+        };
+        if n == 0 {
+            return say("Nobody is online right now.", "All friends").then_some(true);
+        }
+        let mut hit = None;
+        crate::theme::finger(egui::ScrollArea::vertical()).id_salt("now").auto_shrink(false).show(ui, |ui| {
+            for p in l.iter().filter(|p| p.online) {
+                let k = Room::Pm(p.id);
+                let unread = self.chats.get(&k).map_or(0, |c| c.unread);
+                let sub = if p.rank > 0 { format!("#{}", crate::ui::spaced(p.rank as i32)) } else { "Online".into() };
+                if row(ui, images, false, Some(true), &p.name, &p.avatar, &sub, c::dim(), unread).on_hover_text("Open the chat").clicked() {
+                    hit = Some((k, p.name.clone(), p.avatar.clone()));
+                }
+            }
+        });
+        if let Some((k, n, a)) = &hit {
+            self.tab = Tab::Friends;
+            self.pick(*k, n, a);
+        }
+        hit.map(|_| true)
     }
     /// A window about a replay from a friend. False: there is nothing to ask.
     pub fn offer(&mut self, ctx: &egui::Context, window: impl Fn(&str) -> egui::Modal) -> bool {

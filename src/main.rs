@@ -21,6 +21,7 @@ mod inject;
 mod info;
 #[cfg_attr(not(windows), allow(unused))]
 mod keys;
+mod home;
 mod launcher;
 mod library;
 mod look;
@@ -40,6 +41,7 @@ mod pp;
 mod practice;
 mod recommend;
 mod review;
+mod reps;
 mod trends;
 mod player;
 mod session;
@@ -81,6 +83,11 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(feature = "demo")]
+    if let Ok(o) = std::env::var("HUD_EXPORT") {
+        export::by_hand(&args, &o);
+        return Ok(());
+    }
     if !args.iter().any(|a| a == "--overlay") {
         // One launcher is enough: if it is already running, it does the work.
         let start = std::time::Instant::now();

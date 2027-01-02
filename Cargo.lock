@@ -3576,8 +3576,6 @@ dependencies = [
 [[package]]
 name = "openh264-sys2"
 version = "0.9.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8de206369120cab1be98e587adad1389e2ec00b63c62cdb3c13238000c1290a"
 dependencies = [
  "cc",
  "nasm-rs",
@@ -3639,7 +3637,7 @@ dependencies = [
 
 [[package]]
 name = "osu-hud"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "anyhow",
  "asdf-overlay-client",
@@ -3660,6 +3658,8 @@ dependencies = [
  "openh264",
  "openh264-sys2",
  "parking_lot",
+ "qrcodegen",
+ "raw-window-handle",
  "rfd",
  "ring",
  "rmp-serde",
@@ -3958,6 +3958,12 @@ name = "pxfm"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "740e594f0899d249fa3a476bb2bdb6e1854ab64aa7729113a19b16db138a0a1c"
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quick-error"

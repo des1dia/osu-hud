@@ -57,7 +57,7 @@ impl Writer {
             .max_frame_rate(FrameRate::from_hz(fps as f32))
             .usage_type(UsageType::CameraVideoRealTime)
             .skip_frames(false)
-            .intra_frame_period(IntraFramePeriod::from_num_frames(fps * 2))
+            .intra_frame_period(IntraFramePeriod::from_num_frames(fps * 4))
             .profile(Profile::High)
             .vui(VuiConfig::bt709());
         let mut enc = Encoder::with_api_config(OpenH264API::from_source(), cfg).map_err(|e| anyhow!("video encoder: {e}"))?;
@@ -86,6 +86,12 @@ impl Writer {
     pub fn frame(&mut self, rgba: &[u8]) -> Result<()> {
         let (w, h) = (self.w, self.h);
         to_yuv(rgba, w, h, &mut self.yuv);
+        // The very frames that the encoder gets, to compare with what comes out.
+        #[cfg(any(test, feature = "demo"))]
+        if let Some(p) = std::env::var_os("HUD_YUV") {
+            let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p)?;
+            f.write_all(&self.yuv)?;
+        }
         let (y, c) = self.yuv.split_at(w * h);
         let (u, v) = c.split_at(w * h / 4);
         let n = self.video.size.len() as u64;

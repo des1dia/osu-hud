@@ -596,6 +596,36 @@ mod imp {
             Ok(r?)
         }
     }
+    /// The title bar gets the color of the program instead of the white of Windows. Again when the colors change.
+    pub fn title_bar(w: &impl raw_window_handle::HasWindowHandle, rgb: [u8; 3]) {
+        use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+        use windows::Win32::{Graphics::Dwm::*, UI::{Shell::{DefSubclassProc, SetWindowSubclass}, WindowsAndMessaging::{WM_SETTINGCHANGE, WM_THEMECHANGED}}};
+        static COLOR: AtomicU32 = AtomicU32::new(0);
+        fn paint(w: HWND) {
+            let set = |what: i32, v: u32| unsafe { DwmSetWindowAttribute(w, DWMWINDOWATTRIBUTE(what), (&raw const v).cast(), 4) };
+            // "Dark" for Windows 10 and 11. Before 2020 the same switch had the number 19.
+            if set(DWMWA_USE_IMMERSIVE_DARK_MODE.0, 1).is_err() {
+                let _ = set(19, 1);
+            }
+            // The very color: only Windows 11 can do it.
+            for a in [DWMWA_CAPTION_COLOR, DWMWA_BORDER_COLOR] {
+                let _ = set(a.0, COLOR.load(Relaxed));
+            }
+        }
+        /// When Windows changes its settings, the window library makes the bar white again.
+        unsafe extern "system" fn watch(w: HWND, m: u32, a: WPARAM, b: LPARAM, _: usize, _: usize) -> LRESULT {
+            let r = unsafe { DefSubclassProc(w, m, a, b) };
+            if matches!(m, WM_SETTINGCHANGE | WM_THEMECHANGED) {
+                paint(w);
+            }
+            r
+        }
+        let Ok(raw_window_handle::RawWindowHandle::Win32(h)) = w.window_handle().map(|h| h.as_raw()) else { return };
+        let w = HWND(h.hwnd.get() as _);
+        COLOR.store(u32::from_le_bytes([rgb[0], rgb[1], rgb[2], 0]), Relaxed);
+        paint(w);
+        let _ = unsafe { SetWindowSubclass(w, Some(watch), 1, 0) };
+    }
     const LAUNCHER: PCWSTR = w!("Local\\osu-hud-launcher");
     pub fn launcher_mark() {
         let _ = unsafe { CreateEventW(None, true, false, LAUNCHER) };
@@ -639,6 +669,7 @@ mod imp {
     }
     pub fn reveal(_: &std::path::Path) {}
     pub fn launcher_mark() {}
+    pub fn title_bar(_: &impl raw_window_handle::HasWindowHandle, _: [u8; 3]) {}
     pub fn listen(_: Box<dyn Fn(super::Call) + Send + Sync>) {}
     pub fn done() {}
     pub fn watching() -> bool {

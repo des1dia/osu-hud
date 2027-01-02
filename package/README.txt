@@ -34,7 +34,8 @@ OVERLAY PANELS
   Lists scroll with the wheel, the bar on the right, arrows, PageUp and PageDown. Or hold the left
   button and drag, like on a phone.
 
-  Player       strong and weak skills, lost pp, plays worth a retry
+  Player       strong and weak skills, lost pp
+               Retry: plays close to an FC. Click one to open its map
                Progress: skills by week and check maps
   Session      your form today, after 3 maps, and all plays. Click one to open its map
                Multiplayer matches count too. No health left at the end is a fail
@@ -73,8 +74,9 @@ OVERLAY PANELS
 
 
 LAUNCHER
-  Home      music player with your maps, by genre
+  Home      your rank, pp and skills, plays close to an FC, and friends who are online
   Maps      All, Installed, Not installed. "Filters" has stars, genre and style
+            The line at the bottom is the music player. Its right button opens the songs, by genre
   Replays   your replays by year. "My mistakes" shows what goes wrong again and again
   Friends   who is online, chat and channels (sign-in needed). A private message shows a card on the
             desktop, whether the launcher is open, minimized or in the tray. While osu! is on the
@@ -151,11 +153,15 @@ REPLAY KEYS
 
 LOOK OF A REPLAY
   Replay window, "Look". Every counter can be turned on and off. Drag it on the picture to move it,
-  turn the wheel over it to change its size, press the cross to hide it. "All", "Main" and "Nothing"
-  are ready sets. The screen, the wide and the vertical video have their own sets.
+  pull a corner or turn the wheel over it to change its size, press R to turn it by 90 degrees, press
+  Delete or the cross to hide it. Ctrl + Z takes back the last change, Ctrl + Y repeats it.
+  "All", "Main" and "Nothing" are ready sets. The screen, the wide and the vertical video have their
+  own sets.
     Trails of key presses        every press runs away from its key
     Explain every mistake        where you clicked and how late, in the video too
     Numbers of the skin          accuracy, combo and pp with the digits of your skin
+    Result window                after the replay, 1 to 5 seconds: grade, score, accuracy, combo, pp
+    osu! HUD logo and link       a small logo with the address of this project, or a QR code
 
 
 VIDEO

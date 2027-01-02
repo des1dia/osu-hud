@@ -26,7 +26,7 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. It cou
 | Panel | What it shows |
 | --- | --- |
 | **pp counter** | pp during a play, and pp for 95–100% before it. You choose what it shows |
-| **Player** | Strong and weak skills, lost pp, plays worth a retry, progress by week |
+| **Player** | Strong and weak skills, lost pp, progress by week, and plays worth a retry: one click opens the map |
 | **Session** | Your form today and every play of the session, multiplayer too |
 | **Maps** | Picks for one goal: training, weak spots, farm, warm-up or challenge. Also search, maps you have not played for a long time, and your own pools |
 | **Current map** | What the map trains. After a play: where you missed and why, one click to watch or practice that moment |
@@ -37,15 +37,19 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. It cou
 
 ### Launcher
 
+![Home: rank, pp, skills, plays close to an FC and friends who are online](docs/home.png)
+
+**Home** shows your skills, the plays that were close to an FC, and who is online. Click a play to open its map.
+
 | | |
 | --- | --- |
 | ![Maps](docs/maps.png) **Maps.** Search like `stars>5 bpm>180 length<2:00`, by artist, mapper, tag, genre and play style | ![Nostalgia](docs/nostalgia.png) **Nostalgia.** Random maps you have not played for months or years |
-| ![Trainer](docs/trainer.png) **Trainer.** A copy of a map with another speed, AR, OD, CS and HP. **Practice** loops a hard part at 75, 90 and 100% speed | ![Replay viewer](docs/replay.png) **Replays.** Your skin, every mistake with its cause, slow motion, loops. You choose what is on the picture. MP4 export up to 1440p and 120 fps, wide or vertical |
+| ![Trainer](docs/trainer.png) **Trainer.** A copy of a map with another speed, AR, OD, CS and HP. **Practice** loops a hard part at 75, 90 and 100% speed | ![Replay viewer](docs/replay.png) **Replays.** Your skin, every mistake with its cause, slow motion, loops. You choose what is on the picture, with a result window at the end. MP4 export up to 1440p and 120 fps, wide or vertical |
 
 - **Send a replay to a friend** in two clicks, right after a play. They get a code in the osu! chat, and their HUD turns it into a Download button.
 - **Autoplay** shows a map before you play it, with a list of its hard parts.
 - **My mistakes** finds what goes wrong again and again in many replays.
-- A music player with your maps, friends and chat with notifications, 6 backgrounds and any accent color.
+- A music player on the Maps page, friends and chat with notifications, 6 backgrounds and any accent color.
 
 *The screenshots show made-up maps and players.*
 
@@ -149,7 +153,7 @@ The code of the server is open: [server/worker.js](server/worker.js). You can al
 
 | Where | What |
 | --- | --- |
-| `%APPDATA%\osu-hud-rs` | Settings, pools, map covers, your top 100, replays from friends and logs |
+| `%APPDATA%\osu-hud-rs` | Settings, pools, map covers, your name, rank, pp and top 100, replays from friends and logs |
 | `auth.bin` in the same folder | Client ID, Client Secret and sign-in keys, encrypted by Windows for your Windows user |
 | The osu! folder | Your pools in `collection.db`, with a backup before every change. Replays that you save. Maps from Trainer and Practice, as separate sets |
 | `Videos\osu! HUD` | Videos that you export |

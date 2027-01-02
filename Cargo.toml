@@ -1,6 +1,6 @@
 [package]
 name = "osu-hud"
-version = "8.7.0"
+version = "8.8.0"
 edition = "2024"
 description = "Overlay and launcher for osu!stable"
 license = "MIT"
@@ -28,6 +28,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 tungstenite = "0.30"
 ed25519-compact = { version = "2.8.0", default-features = false }
 vorbis_rs = "0.5.6"
+qrcodegen = "1.8"
+raw-window-handle = "0.6"
 parking_lot = "0.12"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
 
@@ -40,7 +42,7 @@ rfd = { version = "0.15", default-features = false }
 tokio = { version = "1", features = ["rt", "time", "sync", "macros", "net"] }
 tungstenite = { version = "0.30", features = ["native-tls"] }
 ureq = { version = "3", default-features = false, features = ["native-tls", "json"] }
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_System_Time", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_System_Diagnostics_Debug", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_System_LibraryLoader", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Ole", "Win32_System_Time", "Win32_System_SystemInformation", "Win32_System_Registry", "Win32_System_Diagnostics_Debug", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input", "Win32_UI_Input_KeyboardAndMouse", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_Graphics_OpenGL", "Win32_System_LibraryLoader", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
 
 [target.'cfg(not(windows))'.dependencies]
 ureq = { version = "3", features = ["json"] }
@@ -67,6 +69,7 @@ asdf-overlay-common = "2.1.1"
 tokio = { version = "1", features = ["net", "io-util"] }
 
 [patch.crates-io]
+openh264-sys2 = { path = "vendor/openh264-sys2" }
 fdk-aac-sys = { path = "vendor/fdk-aac-sys" }
 asdf-overlay-client = { path = "vendor/asdf-overlay-client" }
 rosu-pp = { path = "vendor/rosu-pp" }

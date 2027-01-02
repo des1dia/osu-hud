@@ -1,5 +1,24 @@
 # Changelog
 
+## 8.8.0
+
+### Fixed
+- **Exported videos no longer jerk.** Frames with a fast cursor were up to a quarter of a frame late, so notes moved unevenly. Every size and frame rate had this.
+- **No more faint prints of old notes.** The video encoder left out small differences, and a shadow of a note stayed where it had been. The same quality now gives a file up to 40% larger.
+
+### Added
+- **Look: `Ctrl + Z`** takes back any change, `Ctrl + Y` repeats it.
+- **Look: pull a corner** to change the size of a counter, press `R` or the button to turn it by 90 degrees.
+- **Result window** after the replay, 1 to 5 seconds, on the screen and in the video: grade, score, accuracy, combo, pp, hits and UR.
+- **osu! HUD logo** with a link or a QR code on the picture. Off until you turn it on.
+- **Retry: plays can be clicked.** The overlay opens the map in osu!, the launcher opens the page of the map.
+
+### Changed
+- **Home shows you**: rank, pp, skills, lost pp, plays close to an FC and progress, with friends who are online next to it.
+- **The music player is one line on the Maps page**, with one volume for songs and previews. The list of songs opens with the button on its right.
+- New look of Replays: days, covers, grade, mods. The numbers of a year are in one panel, and "All years" adds them up.
+- The title bar of the launcher is dark.
+
 ## 8.7.0
 
 ### Added

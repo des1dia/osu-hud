@@ -135,7 +135,13 @@ pub struct SkillRow {
     pub count: usize,
 }
 pub struct Choke {
-    pub name: String,
+    pub id: i32,
+    pub set: i32,
+    pub md5: String,
+    pub title: String,
+    /// The difficulty and the mods.
+    pub version: String,
+    pub misses: u32,
     pub pp: f32,
     pub fc: f32,
     pub gain: f32,
@@ -221,7 +227,7 @@ pub fn analyze(top: &[Score]) -> Option<Analysis> {
         .filter_map(|s| {
             let fc = s.calc?.fc;
             let m = crate::mods::name(s.mods);
-            Some(Choke { name: format!("{} [{}]{}", s.title, s.version, if m.is_empty() { m } else { format!(" +{m}") }), pp: s.pp, fc, gain: gain(top, s.id, fc) })
+            Some(Choke { id: s.id, set: s.set, md5: s.md5.clone(), misses: s.misses, title: s.title.clone(), version: format!("{}{}", s.version, if m.is_empty() { m } else { format!(" +{m}") }), pp: s.pp, fc, gain: gain(top, s.id, fc) })
         })
         .filter(|c| c.gain >= 1.)
         .collect();

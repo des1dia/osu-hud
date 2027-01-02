@@ -12,7 +12,9 @@ use crate::{
     library::Status,
     mods,
     nostalgia::Past,
+    home::{Ask as HomeAsk, Me},
     player::{Player, Prefs, Song},
+    reps::{self, RowAct},
     setup::{Local, LocalSet, Rep, Setup},
     theme::{self, *},
     notice::{self, Notice},
@@ -197,6 +199,10 @@ struct App {
     shelf: HashMap<(bool, Cat), usize>,
     own: Own,
     social: Social,
+    me: Me,
+    songs_open: bool,
+    /// The color that the title bar of the window has now.
+    title: Color32,
     genres: (usize, Option<Instant>),
     genre: Option<u8>,
     auto: Option<AutoAsk>,
@@ -218,7 +224,6 @@ struct App {
     ask: (String, Instant, bool),
     cursor: Option<String>,
     jumper: Jumper,
-    slide: Option<f32>,
     fit: Option<f32>,
     waiting: HashSet<i32>,
     toast: Option<(String, Instant)>,
@@ -298,6 +303,7 @@ pub fn run(mut open: Open) -> anyhow::Result<()> {
     let vp = egui::ViewportBuilder::default().with_title("osu! HUD").with_inner_size([1180., 720.]).with_min_inner_size([860., 560.]).with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../icon.png"))?);
     eframe::run_native("osu! HUD", eframe::NativeOptions { viewport: vp, centered: true, ..Default::default() }, Box::new(move |cc| {
         theme::apply(&cc.egui_ctx);
+        win::title_bar(cc, c::rail().to_array()[..3].try_into().unwrap());
         let c = cc.egui_ctx.clone();
         let (audio, w) = (Audio::new(), cc.egui_ctx.clone());
         let player = Player::new(audio.clone(), move || w.request_repaint());
@@ -305,13 +311,17 @@ pub fn run(mut open: Open) -> anyhow::Result<()> {
         player.mode(prefs.shuffle, prefs.repeat);
         audio.volume(Slot::Player, prefs.player, 0.);
         audio.volume(Slot::Preview, prefs.player, 0.);
-        let mut a = App { audio, player, prefs, songs: Default::default(), find: String::new(), scroll: true, info: None, view: None, opening: None, resume: false, rfind: String::new(), year: None, preview: None, set: Setup::new(&cc.egui_ctx), page: Page::Home, images: Images::new(Arc::new(move || c.request_repaint())), pool: vec![], hot: vec![], found: None, old: Old { key: (1, fastrand::u64(..)), asked: None, busy: false, note: None, web: vec![] }, net: mpsc::channel(), busy: false, net_error: None, range: (0., MAX_STAR), star: Stars::default(), cats: [Cat::Browse; 2], shelf: HashMap::new(), own: Own::All, social: Social::new(), genres: (0, None), genre: None, auto: None, text: String::new(), rev: 0, lists: Default::default(), filters: false, mistakes: false, making: None, after: Open::Nothing, pick: (None, 0), able: HashMap::new(), styles: Styles::load(), styled: 0, ask: (String::new(), Instant::now(), true), cursor: None, jumper: { let c = cc.egui_ctx.clone(); Jumper::new(move || c.request_repaint()) }, slide: None, fit: comfort(), waiting: HashSet::new(), toast: None, playing: false, checked: None, trends: Trends::new(), tour: None, at: None, filming: false, wizard: new.then_some(0), update_error: None, calls: mpsc::channel(), hidden: false, asking: None, news: None, told: String::new(), pinged: None, note: None, send: None };
+        let mut a = App { audio, player, prefs, songs: Default::default(), find: String::new(), scroll: true, info: None, view: None, opening: None, resume: false, rfind: String::new(), year: None, preview: None, set: Setup::new(&cc.egui_ctx), page: Page::Home, images: Images::new(Arc::new(move || c.request_repaint())), pool: vec![], hot: vec![], found: None, old: Old { key: (1, fastrand::u64(..)), asked: None, busy: false, note: None, web: vec![] }, net: mpsc::channel(), busy: false, net_error: None, range: (0., MAX_STAR), star: Stars::default(), cats: [Cat::Browse; 2], shelf: HashMap::new(), own: Own::All, social: Social::new(), me: Me::new(), songs_open: false, title: c::rail(), genres: (0, None), genre: None, auto: None, text: String::new(), rev: 0, lists: Default::default(), filters: false, mistakes: false, making: None, after: Open::Nothing, pick: (None, 0), able: HashMap::new(), styles: Styles::load(), styled: 0, ask: (String::new(), Instant::now(), true), cursor: None, jumper: { let c = cc.egui_ctx.clone(); Jumper::new(move || c.request_repaint()) }, fit: comfort(), waiting: HashSet::new(), toast: None, playing: false, checked: None, trends: Trends::new(), tour: None, at: None, filming: false, wizard: new.then_some(0), update_error: None, calls: mpsc::channel(), hidden: false, asking: None, news: None, told: String::new(), pinged: None, note: None, send: None };
         let (tx, c) = (a.calls.0.clone(), cc.egui_ctx.clone());
         crate::share::serve();
         win::listen(Box::new(move |call| {
             let _ = tx.send(call);
             c.request_repaint();
         }));
+        #[cfg(feature = "demo")]
+        if let Some(n) = std::env::var("HUD_PEOPLE").ok().and_then(|n| n.parse().ok()) {
+            a.social.pretend(n);
+        }
         a.go(&cc.egui_ctx, std::mem::replace(&mut open, Open::Nothing));
         cc.egui_ctx.set_zoom_factor(a.set.cfg.size);
         a.load(&cc.egui_ctx, false);
@@ -356,7 +366,7 @@ fn check(ui: &mut Ui, v: &mut bool, t: &str) -> bool {
     })
     .inner
 }
-fn ink(a: u8) -> Color32 {
+pub fn ink(a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c::ink().r(), c::ink().g(), c::ink().b(), a)
 }
 fn status(l: Option<&Local>, set: i32) -> Status {
@@ -479,6 +489,8 @@ impl App {
             self.open_file(ctx, f);
         }
         self.style_maps(ctx);
+        let (dir, user) = (self.set.lib.as_ref().map(|l| l.dir.clone()), self.user());
+        self.me.poll(ctx, dir.as_deref(), user.as_deref(), &self.set.auth);
         if self.social.genre_count() != self.genres.0 && self.genres.1.is_none_or(|t| t.elapsed() > Duration::from_secs(3)) {
             self.genres = (self.social.genre_count(), Some(Instant::now()));
             self.rev += 1;
@@ -525,6 +537,8 @@ impl App {
             let was = std::mem::replace(&mut self.playing, win::find_osu().is_some());
             if was && !self.playing {
                 self.fit = comfort();
+                let (dir, user) = (self.osu_dir(), self.user());
+                self.me.closed(ctx, dir.as_deref(), user.as_deref());
             }
         }
         let done: Vec<i32> = self.waiting.iter().copied().filter(|s| status(self.set.lib.as_ref(), *s) == Status::Installed).collect();
@@ -806,13 +820,7 @@ impl App {
     }
 
     fn rail(&mut self, ui: &mut Ui) {
-        let id = egui::Id::new("logo");
-        let logo = ui.data(|d| d.get_temp::<egui::TextureHandle>(id)).or_else(|| {
-            let t = ui.ctx().load_texture("logo", images::decode_alpha(include_bytes!("../icon.png"), 96)?, egui::TextureOptions::LINEAR);
-            ui.data_mut(|d| d.insert_temp(id, t.clone()));
-            Some(t)
-        });
-        if let Some(t) = logo {
+        if let Some(t) = images::logo(ui.ctx()) {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.), Sense::hover());
             let q = Rect::from_center_size(r.center() - vec2(0., 3.), Vec2::splat(40.));
             ui.painter().image(t.id(), q, Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)), Color32::WHITE);
@@ -895,113 +903,150 @@ impl App {
     }
     fn home(&mut self, ui: &mut Ui) {
         let r = ui.max_rect();
-        let cur = self.player.current();
-        if let Some((_, s)) = &cur {
-            let big = self.images.get(&format!("hero{}", s.osu.display()), || Job::hero(s.set, Some(s.osu.clone())));
-            if let Some(t) = big.or_else(|| self.images.get(&card_key(s.set, &s.osu), || Job::card(s.set, Some(s.osu.clone())))) {
-                images::paint(ui, &t, r, 0., Color32::WHITE);
-            }
+        let side = if r.width() > 940. { 296. } else { 250. };
+        let side = Rect::from_min_max(pos2(r.max.x - side, r.min.y), r.max);
+        ui.painter().rect_filled(side, 0., c::rail());
+        let user = self.user();
+        let own = self.set.lib.as_ref().map(|l| l.sets.clone()).unwrap_or_default();
+        let file = |set: i32| own.iter().find(|s| s.set.id == set && set > 0).map(|s| s.file.clone());
+        // The map of the best play is behind the name, or the song of the player.
+        let art = self.me.best().and_then(|s| Some((s, file(s)?))).or_else(|| self.player.current().map(|(_, s)| (s.set, s.osu)));
+        let left = Rect::from_min_max(r.min, pos2(side.min.x, r.max.y));
+        let ask = ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+            ui.set_clip_rect(left);
+            self.me.show(ui, &mut self.images, art, user.as_deref(), &file)
+        }).inner;
+        let ctx = ui.ctx().clone();
+        match ask {
+            Some(HomeAsk::Map { set, id, md5 }) => match self.own(set).cloned() {
+                Some(s) => self.show_info(&ctx, s, id),
+                None if self.social.online() => {
+                    self.say("Looking for the map on osu!…");
+                    self.social.lookup(&md5);
+                }
+                None => self.open(&ctx, set, id),
+            },
+            Some(HomeAsk::Refresh) => match self.osu_dir() {
+                Some(d) => self.me.load(&ctx, &d, user.as_deref()),
+                None => self.say("Set the osu! folder first"),
+            },
+            Some(HomeAsk::Sign) => self.page = Page::Settings,
+            None => {}
         }
-        const SIDE: f32 = 336.;
-        fade(ui, r, [ink(110), ink(60), ink(60), ink(110)]);
-        fade(ui, Rect::from_min_max(pos2(r.min.x, r.center().y - 40.), r.max), [ink(0), ink(0), ink(250), ink(250)]);
-        let list = Rect::from_min_max(pos2(r.max.x - SIDE, r.min.y), pos2(r.max.x, r.max.y - 128.));
-        ui.painter().rect_filled(list, 0., ink(205));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(list.shrink2(vec2(14., 14.))), |ui| self.queue(ui, cur.as_ref().map(|c| c.0)));
 
-        let play = Rect::from_min_size(pos2(r.max.x - 270., r.max.y - 94.), vec2(240., 64.));
+        let mut low = side.max.y - 22.;
+        let play = Rect::from_min_max(pos2(side.min.x + 18., low - 62.), pos2(side.max.x - 18., low));
         self.play_button(ui, play);
-        let t = Rect::from_min_size(play.min - vec2(0., 30.), vec2(240., 26.));
+        low = play.min.y - 34.;
+        let line = Rect::from_min_size(pos2(play.min.x, low), vec2(play.width(), 26.));
         let mut hud = !self.set.cfg.no_hud;
-        ui.scope_builder(egui::UiBuilder::new().max_rect(t).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(line).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
             if check(ui, &mut hud, "Launch with overlay") {
                 self.set.cfg.no_hud = !hud;
                 self.set.store();
             }
+            if self.set.running {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new("Stop HUD").size(13.).color(c::red())).frame(false)).clicked() {
+                        win::stop_overlay();
+                        self.set.running = false;
+                    }
+                });
+            }
         });
-
-        let (x, w) = (r.min.x + 30., r.width() - SIDE - 60.);
-        let base = r.max.y - 30.;
-        match &cur {
-            Some((_, s)) => {
-                let t = Rect::from_min_size(pos2(x, base - 158.), vec2(w, 62.));
-                let e = ui.interact(t, ui.id().with("song"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open the map page");
-                if e.clicked() {
-                    self.show_file(&ui.ctx().clone(), &s.osu);
-                }
-                cut(ui, &s.title, bold(32.), if e.hovered() { c::accent() } else { c::text() }, pos2(x, base - 156.), w);
-                cut(ui, &s.artist, FontId::proportional(16.), c::text(), pos2(x, base - 114.), w);
-                self.transport(ui, Rect::from_min_size(pos2(x, base - 84.), vec2(w, 84.)));
-            }
-            None => {
-                let t = if self.set.lib.is_some() { "No maps in the osu! folder yet. Find something on the Maps tab." } else { "Reading maps… If the osu! folder is not found, set it in Settings." };
-                ui.painter().text(pos2(x, base - 40.), Align2::LEFT_CENTER, t, FontId::proportional(15.), c::dim());
-            }
-        }
-        if self.set.running {
-            let b = Rect::from_min_size(r.min + vec2(24., 20.), vec2(160., 32.));
-            if ui.put(b, egui::Button::new(RichText::new("Stop HUD").font(bold(14.)).color(c::ink())).fill(c::red())).clicked() {
-                win::stop_overlay();
-                self.set.running = false;
-            }
-        }
         let err = self.set.error.clone().or_else(|| self.set.status.as_ref().filter(|s| !s.0).map(|s| s.1.clone()));
         if let Some(e) = err {
-            let g = ui.painter().layout(e, FontId::proportional(14.), c::red(), 430.);
-            let b = Rect::from_min_size(r.min + vec2(24., 64.), g.size() + vec2(24., 16.));
-            ui.painter().rect_filled(b, 7., ink(235));
-            ui.painter().galley(b.min + vec2(12., 8.), g, c::red());
+            let g = ui.painter().layout(e, FontId::proportional(13.5), c::red(), play.width() - 24.);
+            let b = Rect::from_min_max(pos2(play.min.x, low - g.size().y - 26.), pos2(play.max.x, low - 8.));
+            ui.painter().rect_filled(b, 8., c::panel());
+            ui.painter().galley(b.min + vec2(12., 9.), g, c::red());
+            low = b.min.y;
         }
-        if self.audio.playing(Slot::Player) {
-            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        let list = Rect::from_min_max(side.min + vec2(18., 20.), pos2(side.max.x - 10., low - 10.));
+        let go = ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
+            ui.set_clip_rect(list);
+            self.social.now(ui, &mut self.images)
+        }).inner;
+        if let Some(friends) = go {
+            self.page = if friends { Page::Friends } else { Page::Settings };
         }
     }
-    fn transport(&mut self, ui: &mut Ui, r: Rect) {
+    /// The name from the settings: of the account, or of the scores on this computer.
+    fn user(&self) -> Option<String> {
+        let account = self.set.cfg.user.as_deref().map(|u| u.split(',').next().unwrap_or(u).trim());
+        account.or(self.set.lib.as_ref().map(|l| l.player.trim())).filter(|u| !u.is_empty()).map(str::to_owned)
+    }
+    /// The music player: one line under the maps.
+    fn bar(&mut self, ui: &mut Ui) {
+        let Some((_, song)) = self.player.current() else { return };
+        let r = ui.max_rect();
         let (t, len) = self.player.time();
-        let bar = Rect::from_min_size(r.min + vec2(0., 8.), vec2(r.width(), 6.));
-        let e = ui.interact(bar.expand2(vec2(0., 9.)), ui.id().with("seek"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        // The whole upper edge is the song.
+        let line = Rect::from_min_size(r.min, vec2(r.width(), 3.));
+        let e = ui.interact(Rect::from_min_size(r.min, vec2(r.width(), 11.)), ui.id().with("seek"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let mut k = if len > 0. { (t / len) as f32 } else { 0. };
         if let Some(p) = e.interact_pointer_pos().filter(|_| len > 0.) {
-            k = ((p.x - bar.min.x) / bar.width()).clamp(0., 1.);
+            k = ((p.x - line.min.x) / line.width()).clamp(0., 1.);
             if e.drag_stopped() || e.clicked() || (e.dragged() && ui.input(|i| i.pointer.delta().x != 0.)) {
                 self.player.seek(k as f64 * len);
             }
         }
-        let p = ui.painter();
-        p.rect_filled(bar, 3., Color32::from_white_alpha(50));
-        p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * k, 6.)), 3., c::accent());
-        p.circle_filled(pos2(bar.min.x + bar.width() * k, bar.center().y), if e.hovered() || e.dragged() { 8. } else { 6. }, c::text());
-        p.text(bar.left_bottom() + vec2(0., 8.), Align2::LEFT_TOP, clock((k as f64 * len) as f32), num(13.), c::dim());
-        p.text(bar.right_bottom() + vec2(0., 8.), Align2::RIGHT_TOP, clock(len as f32), num(13.), c::dim());
-        let c = pos2(r.min.x + r.width() / 2., r.max.y - 22.);
+        let thick = if e.hovered() || e.dragged() { 6. } else { 3. };
+        ui.painter().rect_filled(Rect::from_min_size(line.min, vec2(line.width(), thick)), 0., c::line());
+        ui.painter().rect_filled(Rect::from_min_size(line.min, vec2(line.width() * k, thick)), 0., c::accent());
+
+        let y = r.center().y + 2.;
         let on = self.audio.playing(Slot::Player);
-        let items = [(-104., Icon::Shuffle, "Shuffle"), (-54., Icon::Prev, "Previous"), (0., if on { Icon::Pause } else { Icon::Play }, "Pause"), (54., Icon::Next, "Next"), (104., Icon::Repeat, "Repeat song")];
-        for (n, (dx, i, tip)) in items.into_iter().enumerate() {
-            let (q, big) = (c + vec2(dx, 0.), n == 2);
-            let rad = if big { 23. } else { 17. };
-            let e = ui.interact(Rect::from_center_size(q, Vec2::splat(rad * 2.)), ui.id().with(("ctl", n)), Sense::click()).on_hover_text(tip);
-            let lit = (n == 0 && self.prefs.shuffle) || (n == 4 && self.prefs.repeat);
-            let p = ui.painter();
-            if big || e.hovered() {
-                p.circle_filled(q, rad, if big { c::accent() } else { ink(200) });
+        // Buttons in the middle.
+        for (n, (dx, i, tip)) in [(-46., Icon::Prev, "Previous"), (0., if on { Icon::Pause } else { Icon::Play }, if on { "Pause" } else { "Play" }), (46., Icon::Next, "Next")].into_iter().enumerate() {
+            let q = pos2(r.center().x + dx, y);
+            let e = ui.interact(Rect::from_center_size(q, Vec2::splat(38.)), ui.id().with(("ctl", n)), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if n == 1 || e.hovered() {
+                ui.painter().circle_filled(q, 18., if e.hovered() { c::hover() } else { c::raise() });
             }
-            icon(p, q, i, if big { c::on_accent() } else if lit { c::accent() } else { c::text() });
+            icon(ui.painter(), q, i, c::text());
             if e.clicked() {
                 match n {
-                    0 => self.prefs.shuffle ^= true,
-                    1 => self.player.step(-1),
-                    2 => self.player.toggle(),
-                    3 => self.player.step(1),
-                    _ => self.prefs.repeat ^= true,
+                    0 => self.player.step(-1),
+                    1 => self.player.toggle(),
+                    _ => self.player.step(1),
                 }
-                self.scroll |= matches!(n, 1 | 3);
-                self.player.mode(self.prefs.shuffle, self.prefs.repeat);
-                self.prefs.save();
+                self.scroll |= n != 1;
             }
         }
-        let v = Rect::from_min_size(pos2(r.max.x - 118., c.y - 16.), vec2(118., 32.));
-        if v.min.x > c.x + 130. {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(v), |ui| self.volume(ui));
+        // The song on the left.
+        let pic = Rect::from_min_size(pos2(r.min.x + 14., y - 19.), vec2(62., 38.));
+        ui.painter().rect_filled(pic, 6., c::raise());
+        if let Some(t) = self.images.get(&card_key(song.set, &song.osu), || Job::card(song.set, Some(song.osu.clone()))) {
+            images::paint(ui, &t, pic, 6., Color32::WHITE);
+        }
+        let w = r.center().x - 76. - pic.max.x - 12.;
+        let b = Rect::from_min_size(pic.min, vec2(74. + w, 38.));
+        let e = ui.interact(b, ui.id().with("song"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open the map page");
+        cut(ui, &song.title, bold(14.), if e.hovered() { c::accent() } else { c::text() }, pos2(pic.max.x + 12., y - 18.), w);
+        cut(ui, &song.artist, FontId::proportional(12.5), c::dim(), pos2(pic.max.x + 12., y + 2.), w);
+        if e.clicked() {
+            self.show_file(&ui.ctx().clone(), &song.osu);
+        }
+        // The list, the volume and the time on the right.
+        let q = pos2(r.max.x - 30., y);
+        let e = ui.interact(Rect::from_center_size(q, Vec2::splat(34.)), ui.id().with("list"), Sense::click()).on_hover_text("Songs").on_hover_cursor(egui::CursorIcon::PointingHand);
+        let col = if self.songs_open { c::accent() } else if e.hovered() { c::text() } else { c::dim() };
+        for dy in [-5., 0., 5.] {
+            ui.painter().hline(q.x - 4.0..=q.x + 8., q.y + dy, Stroke::new(1.8, col));
+            ui.painter().circle_filled(q + vec2(-8., dy), 1.3, col);
+        }
+        if e.clicked() {
+            self.songs_open ^= true;
+            self.scroll = true;
+        }
+        let v = Rect::from_min_size(pos2(q.x - 30. - 118., y - 16.), vec2(118., 32.));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(v), |ui| self.volume(ui));
+        if v.min.x - 110. > r.center().x + 70. {
+            ui.painter().text(pos2(v.min.x - 16., y), Align2::RIGHT_CENTER, format!("{} / {}", clock((k as f64 * len) as f32), clock(len as f32)), num(12.5), c::dim());
+        }
+        if on {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
     }
     fn genre_chips(&mut self, ui: &mut Ui, all: &[Song]) {
@@ -1035,7 +1080,28 @@ impl App {
         }
     }
     fn queue(&mut self, ui: &mut Ui, cur: Option<usize>) {
-        ui.add(egui::TextEdit::singleline(&mut self.find).hint_text("Find a song").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 7)));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Songs").font(bold(16.)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut hit = false;
+                for (on, i, tip) in [(&mut self.prefs.repeat, Icon::Repeat, "Repeat the song"), (&mut self.prefs.shuffle, Icon::Shuffle, "Random order")] {
+                    let (r, e) = ui.allocate_exact_size(Vec2::splat(30.), Sense::click());
+                    let e = e.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if e.hovered() {
+                        ui.painter().circle_filled(r.center(), 15., c::hover());
+                    }
+                    icon(ui.painter(), r.center(), i, if *on { c::accent() } else { c::dim() });
+                    if e.clicked() {
+                        (*on, hit) = (!*on, true);
+                    }
+                }
+                if hit {
+                    self.player.mode(self.prefs.shuffle, self.prefs.repeat);
+                    self.prefs.save();
+                }
+            });
+        });
+        ui.add(egui::TextEdit::singleline(&mut self.find).hint_text("Find a song").desired_width(ui.available_width() - 28.).margin(egui::Margin::symmetric(10, 7)));
         let all = self.player.songs();
         self.genre_chips(ui, &all);
         ui.add_space(2.);
@@ -1691,20 +1757,7 @@ impl App {
         if !cats.contains(&self.cats[mine as usize]) {
             self.cats[mine as usize] = Cat::Browse;
         }
-        // In a small window the chips take two rows, and there is no place for the volume.
-        let small = ui.available_width() < 820.;
-        ui.horizontal_wrapped(|ui| {
-            self.chips(ui, mine, &cats);
-            if small {
-                return;
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(10.);
-                if ui.available_width() > 124. {
-                    self.volume(ui);
-                }
-            });
-        });
+        ui.horizontal_wrapped(|ui| self.chips(ui, mine, &cats));
         if self.filters {
             ui.horizontal_wrapped(|ui| {
                 self.star_slider(ui);
@@ -1845,14 +1898,36 @@ impl App {
     }
     fn replays(&mut self, ui: &mut Ui) {
         ui.spacing_mut().interact_size.y = 32.;
+        let mut file = None;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Replays").font(bold(25.)));
             ui.add_space(8.);
             crate::ui::seg(ui, &mut self.mistakes, &[(false, "All replays"), (true, "My mistakes")]);
+            if self.mistakes {
+                return;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(10.);
+                if self.social.online() {
+                    match self.social.got {
+                        Some((_, 0)) => _ = ui.label(RichText::new("Checking osu!…").color(c::dim())),
+                        Some((n, all)) => _ = ui.label(RichText::new(format!("Downloading {} of {all}…", n + 1)).color(c::dim())),
+                        None => {
+                            if ui.button("Get from osu!").on_hover_text("Replays of your top 100, if osu! still keeps them. One every 7 seconds.").clicked() {
+                                self.social.fetch_replays();
+                            }
+                        }
+                    }
+                }
+                if ui.button("Open file").on_hover_text("An .osr file. Or drop it onto the window.").clicked() {
+                    file = crate::setup::pick_replay();
+                }
+                ui.add(egui::TextEdit::singleline(&mut self.rfind).hint_text("Map or player").desired_width(ui.available_width().min(260.) - 20.).margin(egui::Margin::symmetric(10, 6)));
+            });
         });
-        ui.add_space(2.);
+        ui.add_space(4.);
         if self.mistakes {
-            let user = self.set.cfg.user.as_deref().map(|u| u.split(',').next().unwrap_or(u).to_owned());
+            let user = self.user();
             let old = self.set.cfg.hidden_players.len();
             let t = self.trends.show(ui, self.set.replays.as_deref(), user.as_deref(), &mut self.set.cfg.hidden_players);
             if old != self.set.cfg.hidden_players.len() {
@@ -1864,28 +1939,6 @@ impl App {
             }
             return;
         }
-        let mut file = None;
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.rfind).hint_text("Map or player").desired_width(260.).margin(egui::Margin::symmetric(10, 6)));
-            if ui.button("Open .osr file").on_hover_text("Or drop it onto the window").clicked() {
-                file = crate::setup::pick_replay();
-            }
-            if self.social.online() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(10.);
-                    match self.social.got {
-                        Some((_, 0)) => _ = ui.label(RichText::new("Checking osu!…").color(c::dim())),
-                        Some((n, all)) => _ = ui.label(RichText::new(format!("Downloading {} of {all}…", n + 1)).color(c::dim())),
-                        None => {
-                            if ui.button("Get my replays from osu!").on_hover_text("Your top 100, if osu! still keeps them. One every 7 seconds.").clicked() {
-                                self.social.fetch_replays();
-                            }
-                        }
-                    }
-                });
-            }
-        });
-        ui.add_space(4.);
         if let Some(f) = file {
             self.open_file(ui.ctx(), f);
         }
@@ -1893,13 +1946,14 @@ impl App {
             ui.label(RichText::new("Reading replays…").color(c::dim()));
             return;
         };
-        self.year_cards(ui, &l);
+        reps::years(ui, &mut self.year, &l, &self.set.years, &self.social.years);
         let q = self.rfind.trim().to_lowercase();
         let list: Vec<&Rep> = l.iter().filter(|r| r.search.contains(&q) && self.year.is_none_or(|y| crate::setup::year(r.head.date) == y)).collect();
         if list.is_empty() {
             ui.label(RichText::new(if self.year.is_some() { "No replays from this year on this computer." } else if q.is_empty() { "No replays yet. osu! saves one after every map you pass." } else { "Nothing found." }).color(c::dim()));
         }
-        let hit = rows(ui, &mut self.images, &list, true);
+        let user = self.user();
+        let hit = reps::rows(ui, &mut self.images, &list, true, user.as_deref());
         if let Some((i, RowAct::Map)) = hit
             && let Some(f) = list[i].file.clone() {
                 // Put the list back before opening the page.
@@ -1937,85 +1991,6 @@ impl App {
         drop(list);
         self.set.replays = Some(l);
     }
-    fn year_cards(&mut self, ui: &mut Ui, l: &[Rep]) {
-        let mut reps: std::collections::BTreeMap<i32, u32> = Default::default();
-        l.iter().filter(|r| r.head.date > 1_167_600_000).for_each(|r| *reps.entry(crate::setup::year(r.head.date)).or_default() += 1);
-        let mut all: std::collections::BTreeSet<i32> = reps.keys().copied().collect();
-        all.extend(self.set.years.iter().map(|y| y.year));
-        all.extend(self.social.years.keys());
-        if all.is_empty() {
-            return;
-        }
-        let mut area = crate::theme::finger(egui::ScrollArea::horizontal()).id_salt("years").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-        if let Some(x) = self.slide.take() {
-            area = area.horizontal_scroll_offset(x);
-        }
-        // The wheel moves the years sideways.
-        ui.style_mut().always_scroll_the_only_direction = true;
-        let out = area.show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.;
-                for y in all.into_iter().rev() {
-                    let (r, e) = ui.allocate_exact_size(vec2(186., 112.), Sense::click());
-                    let on = self.year == Some(y);
-                    let p = ui.painter().clone();
-                    p.rect_filled(r, 9., if e.hovered() || on { c::hover() } else { c::raise() });
-                    if on {
-                        p.rect_stroke(r, 9., Stroke::new(1.5, c::accent()), egui::StrokeKind::Inside);
-                    }
-                    let (x, end) = (r.min.x + 12., r.max.x - 12.);
-                    p.text(pos2(x, r.min.y + 8.), Align2::LEFT_TOP, y.to_string(), bold(20.), if on { c::accent() } else { c::text() });
-                    let n = reps.get(&y).copied().unwrap_or(0);
-                    p.text(pos2(end, r.min.y + 13.), Align2::RIGHT_TOP, format!("{n} replay{}", if n == 1 { "" } else { "s" }), FontId::proportional(12.5), c::dim());
-                    let s = self.set.years.iter().find(|s| s.year == y);
-                    let plays = self.social.years.get(&y);
-                    let row = |i: f32, k: &str, v: String, c: Color32| {
-                        let y = r.min.y + 38. + i * 17.;
-                        p.text(pos2(x, y), Align2::LEFT_TOP, k, FontId::proportional(12.5), c::dim());
-                        put(&p, pos2(end, y), Align2::RIGHT_TOP, &v, num(12.5), c);
-                    };
-                    match plays {
-                        Some(n) => row(0., "Plays", spaced(*n as i32), c::text()),
-                        None => row(0., "Local scores", s.map_or("–".into(), |s| spaced(s.count as i32)), c::text()),
-                    }
-                    row(1., "Accuracy", s.map_or("–".into(), |s| format!("{:.2}%", s.acc)), c::text());
-                    let st = s.filter(|s| s.stars > 0.);
-                    row(2., "Stars avg / max", st.map_or("–".into(), |s| format!("{:.1} / {:.1}★", s.stars, s.hard)), st.map_or(c::dim(), |s| star(s.hard)));
-                    let b = s.and_then(|s| s.best.as_ref());
-                    row(3., "Best", b.map_or("–".into(), |b| format!("{:.0} pp", b.0)), c::accent());
-                    let tip = b.map_or("Local scores of this year. Maps you deleted are not counted in stars and pp.".to_owned(), |b| format!("Best: {}. Counted from scores saved on this computer.", b.1));
-                    if e.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        self.year = if on { None } else { Some(y) };
-                    }
-                }
-            });
-        });
-        let (x, view) = (out.state.offset.x, Rect::from_min_size(out.inner_rect.min, vec2(out.inner_rect.width(), 112.)));
-        let end = (out.content_size.x - view.width()).max(0.);
-        for (dir, on) in [(-1., x > 1.), (1., x < end - 1.)] {
-            if !on {
-                continue;
-            }
-            let c = pos2(if dir < 0. { view.min.x + 18. } else { view.max.x - 18. }, view.center().y);
-            let e = ui.interact(Rect::from_center_size(c, Vec2::splat(36.)), ui.id().with(("slide", dir as i32)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let (a, b) = if dir < 0. { (view.min.x, view.min.x + 54.) } else { (view.max.x, view.max.x - 54.) };
-            let mut m = Mesh::default();
-            for (vx, al) in [(a, 235), (b, 0)] {
-                m.colored_vertex(pos2(vx, view.min.y), ink(al));
-                m.colored_vertex(pos2(vx, view.max.y), ink(al));
-            }
-            m.add_triangle(0, 1, 2);
-            m.add_triangle(1, 2, 3);
-            ui.painter().add(Shape::mesh(m));
-            ui.painter().circle_filled(c, 15., if e.hovered() { c::accent() } else { c::hover() });
-            ui.painter().add(Shape::line(vec![c + vec2(-2.5 * dir, -5.), c + vec2(2.5 * dir, 0.), c + vec2(-2.5 * dir, 5.)], Stroke::new(2., if e.hovered() { c::on_accent() } else { c::text() })));
-            if e.clicked() {
-                self.slide = Some((x + dir * 194. * 3.).clamp(0., end));
-                ui.ctx().request_repaint();
-            }
-        }
-        ui.add_space(4.);
-    }
     fn info(&mut self, ui: &mut Ui) {
         let Some(mut i) = self.info.take() else { return };
         let st = status(self.set.lib.as_ref(), i.set.id);
@@ -2042,8 +2017,13 @@ impl App {
                 match dir.and_then(|f| self.player.songs().iter().position(|s| s.osu.parent() == Some(&f))) {
                     Some(n) => {
                         self.stop_preview();
-                        self.player.open(n, true);
-                        (self.page, self.scroll, keep) = (Page::Home, true, false);
+                        // The same button stops the song.
+                        if self.player.current().is_some_and(|c| c.0 == n) && self.audio.playing(Slot::Player) {
+                            self.player.toggle();
+                        } else {
+                            self.player.open(n, true);
+                        }
+                        self.scroll = true;
                     }
                     None => self.listen(set),
                 }
@@ -2077,74 +2057,8 @@ impl App {
         }
     }
 }
-fn card_key(set: i32, osu: &std::path::Path) -> String {
+pub fn card_key(set: i32, osu: &std::path::Path) -> String {
     if set > 0 { format!("card{set}") } else { osu.display().to_string() }
-}
-#[derive(Clone, Copy, PartialEq)]
-pub enum RowAct {
-    Open,
-    Map,
-    Save,
-    Send,
-}
-pub fn rows(ui: &mut Ui, images: &mut Images, list: &[&Rep], tools: bool) -> Option<(usize, RowAct)> {
-    const H: f32 = 58.;
-    let (gap, mut hit) = (ui.spacing().item_spacing.y, None);
-    crate::theme::finger(egui::ScrollArea::vertical()).id_salt("replays").auto_shrink(false).show_rows(ui, H - gap, list.len(), |ui, range| {
-        for i in range {
-            let q = list[i];
-            let (r, e) = ui.allocate_exact_size(vec2(ui.available_width() - 10., H - gap), Sense::click());
-            let ok = q.file.is_some();
-            let e = if ok { e } else { e.on_hover_text("The map is not installed. Click to find it on osu!") };
-            let e = if ok { e.on_hover_cursor(egui::CursorIcon::PointingHand) } else { e };
-            ui.painter().rect_filled(r, 7., if e.hovered() && ok { c::hover() } else { c::raise() });
-            let pic = Rect::from_min_size(r.min, vec2(92., r.height()));
-            if let Some(f) = &q.file
-                && let Some(t) = images.get(&card_key(q.set, f), || Job::card(q.set, q.file.clone())) {
-                    images::paint(ui, &t, pic, CornerRadius { nw: 7, sw: 7, ne: 0, se: 0 }, Color32::WHITE);
-                }
-            let (h, y) = (&q.head, r.center().y);
-            let mut right = r.max.x - 14.;
-            if tools {
-                let saved = h.path.parent().is_some_and(|d| d.ends_with("Replays"));
-                for (t, tip, a, on) in [(if saved { "Folder" } else { "Save" }, if saved { "Show the .osr file" } else { "Save as .osr to the osu! Replays folder" }, RowAct::Save, true), ("Map", "Open the map page", RowAct::Map, ok), ("Send", "Send to a friend", RowAct::Send, true)] {
-                    let b = Rect::from_min_size(pos2(right - 58., y - 14.), vec2(58., 28.));
-                    if on {
-                        // Drawn by hand: a normal button would shift the next row.
-                        let e = ui.interact(b, ui.id().with((t, i)), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
-                        ui.painter().rect_filled(b, 6., if e.hovered() { c::accent() } else { c::line() });
-                        ui.painter().text(b.center(), Align2::CENTER_CENTER, t, FontId::proportional(13.), if e.hovered() { c::on_accent() } else { c::text() });
-                        if e.clicked() {
-                            hit = Some((i, a));
-                        }
-                    }
-                    right -= 64.;
-                }
-                right -= 8.;
-            }
-            let p = ui.painter().clone();
-            p.text(pos2(right, y), Align2::RIGHT_CENTER, date(h.date), num(13.5), c::dim());
-            p.text(pos2(right - 96., y), Align2::RIGHT_CENTER, format!("{}x", h.hits[3]), num(15.), if h.hits[3] > 0 { c::red() } else { c::dim() });
-            p.text(pos2(right - 146., y), Align2::RIGHT_CENTER, format!("{}x", h.combo), num(15.), c::text());
-            p.text(pos2(right - 214., y), Align2::RIGHT_CENTER, format!("{:.2}%", h.acc()), num(15.), c::text());
-            let g = h.grade();
-            p.text(pos2(right - 306., y), Align2::CENTER_CENTER, g.replace('H', ""), bold(20.), match g { "X" | "S" => c::amber(), "XH" | "SH" => c::text(), "A" => c::green(), "B" => c::blue(), "C" => c::accent(), _ => c::red() });
-            let w = right - 326. - r.min.x - 106.;
-            let x = r.min.x + 106.;
-            cut(ui, &q.title, bold(14.5), if ok { c::text() } else { c::dim() }, pos2(x, r.min.y + 7.), w);
-            let m = mods::name(h.mods);
-            let line = format!("{}{}{}", if q.version.is_empty() { String::new() } else { format!("[{}]  ", q.version) }, h.player, if m.is_empty() { m } else { format!("  +{m}") });
-            let mut dx = 0.;
-            if q.stars > 0. {
-                dx = cut(ui, &format!("{:.2}★", q.stars), num(13.), star(q.stars), pos2(x, r.min.y + 28.), w) + 8.;
-            }
-            cut(ui, &line, FontId::proportional(13.), c::dim(), pos2(x + dx, r.min.y + 28.), w - dx);
-            if e.clicked() {
-                hit = Some((i, RowAct::Open));
-            }
-        }
-    });
-    hit
 }
 pub fn date(unix: i64) -> String {
     let z = unix.div_euclid(86400) + 719468;
@@ -2197,9 +2111,12 @@ impl eframe::App for App {
         self.ping(ctx);
         self.closing(ctx);
     }
-    fn ui(&mut self, ui: &mut Ui, _f: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, f: &mut eframe::Frame) {
         if self.hidden {
             return;
+        }
+        if std::mem::replace(&mut self.title, c::rail()) != c::rail() {
+            win::title_bar(f, c::rail().to_array()[..3].try_into().unwrap());
         }
         let ctx = ui.ctx().clone();
         self.poll(&ctx);
@@ -2261,6 +2178,14 @@ impl eframe::App for App {
             ui.spacing_mut().item_spacing.y = 2.;
             self.rail(ui);
         });
+        // A map can be opened from any page, and its song is played here too.
+        if (self.page == Page::Maps || self.info.is_some()) && self.player.current().is_some() {
+            egui::Panel::bottom("bar").exact_size(60.).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(c::rail())).show(ui, |ui| self.bar(ui));
+            if self.songs_open {
+                let cur = self.player.current().map(|c| c.0);
+                egui::Panel::right("songs").exact_size(320.).resizable(false).show_separator_line(false).frame(egui::Frame::new().fill(c::panel()).inner_margin(egui::Margin { left: 14, right: 8, top: 16, bottom: 0 })).show(ui, |ui| self.queue(ui, cur));
+            }
+        }
         let m = if self.page == Page::Home && self.info.is_none() { egui::Margin::ZERO } else { egui::Margin { left: 24, right: 14, top: 18, bottom: 0 } };
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c::ink()).inner_margin(m)).show(ui, |ui| match self.page {
             _ if self.info.is_some() => self.info(ui),

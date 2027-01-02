@@ -150,6 +150,15 @@ fn clean(dir: &Path, days: u64) {
         }
     }
 }
+/// The logo of the program, loaded once.
+pub fn logo(ctx: &egui::Context) -> Option<TextureHandle> {
+    let id = egui::Id::new("logo");
+    ctx.data(|d| d.get_temp::<TextureHandle>(id)).or_else(|| {
+        let t = ctx.load_texture("logo", decode_alpha(include_bytes!("../icon.png"), 128)?, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+        Some(t)
+    })
+}
 pub fn decode_alpha(b: &[u8], width: u32) -> Option<ColorImage> {
     let i = image::load_from_memory(b).ok()?.resize(width, width, image::imageops::FilterType::Lanczos3).to_rgba8();
     Some(ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], &i))

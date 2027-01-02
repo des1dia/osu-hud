@@ -141,9 +141,9 @@ pub struct Hub {
 }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
-struct Cache {
-    online: bool,
-    top: Vec<Score>,
+pub struct Cache {
+    pub online: bool,
+    pub top: Vec<Score>,
 }
 
 impl Hub {
@@ -659,10 +659,14 @@ fn work_loop(hub: &Hub, lib: &Mutex<Library>, rx: &mpsc::Receiver<Work>) {
         if analyze {
             soon = None;
             hub.update(|s| s.loading = true);
-            let (online, note) = collect(hub, lib, &mut api, &mut pp, &mut top);
+            let player = hub.state.lock().player.clone();
+            let (online, note) = collect(lib, &mut api, &mut pp, &mut top, player, &mut |u| hub.update(|s| {
+                s.supporter |= u.supporter;
+                (s.pp, s.rank, s.player) = (u.pp, u.rank, Some(u.name));
+            }));
             config::save("top5.json", &Cache { online, top: top.clone() });
             let a = analyzer::analyze(&top);
-            hub.update(|s| (s.loading, s.analysis, s.scores, s.note, s.source) = (false, a, top.len(), note, if online { "from your top plays online" } else { "from local scores" }));
+            hub.update(|s| (s.loading, s.analysis, s.scores, s.note, s.source) = (false, a, top.len(), note, origin(online)));
         }
         if let Some(q) = query {
             let r = match analyzer::analyze(&top) {
@@ -870,16 +874,18 @@ fn refine(hub: &Hub, lib: &Mutex<Library>, styles: &crate::find::Styles, genres:
         styles.fill(maps, || (), calm);
     }
 }
-fn collect(hub: &Hub, lib: &Mutex<Library>, api: &mut Api, pp: &mut PpCalc, top: &mut Vec<Score>) -> (bool, Option<String>) {
+/// Where the plays came from, for the pages.
+pub fn origin(online: bool) -> &'static str {
+    if online { "from your top plays online" } else { "from local scores" }
+}
+/// Reads the best plays: from the website, or without sign-in from the local scores. `found` gets the account.
+pub fn collect(lib: &Mutex<Library>, api: &mut Api, pp: &mut PpCalc, top: &mut Vec<Score>, player: Option<String>, found: &mut dyn FnMut(crate::api::User)) -> (bool, Option<String>) {
     let mut note = None;
     if api.logged_in() {
         let r = api.me().and_then(|u| Ok((api.best(u.id)?, u)));
         match r {
             Ok((mut l, u)) => {
-                hub.update(|s| {
-                    s.supporter |= u.supporter;
-                    (s.pp, s.rank, s.player) = (u.pp, u.rank, Some(u.name));
-                });
+                found(u);
                 for s in &mut l {
                     let local = lib.lock().osu_file(s.id, &s.md5);
                     s.calc = pp.calc(&Ask { id: s.id, md5: &s.md5, local, mods: s.mods, lazer: s.lazer, acc: s.acc, play: Some(s.hit()) }, true);
@@ -894,7 +900,6 @@ fn collect(hub: &Hub, lib: &Mutex<Library>, api: &mut Api, pp: &mut PpCalc, top:
             return (true, note);
         }
     }
-    let player = hub.state.lock().player.clone();
     *top = local_top(lib, pp, player);
     (false, note)
 }

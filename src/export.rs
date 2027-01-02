@@ -46,6 +46,15 @@ const OPEN: f64 = 0.5;
 fn times(far: f32) -> usize {
     (far * OPEN as f32 / 3.).ceil().clamp(1., 12.) as usize
 }
+/// When to draw the picture `i` of `count`, in frames from the middle of the shutter.
+/// The average is always 0. It was not in 8.7: a frame with a fast cursor was a quarter of a frame late, and all notes jerked.
+fn moment(i: usize, count: usize) -> f64 {
+    #[cfg(feature = "demo")]
+    if std::env::var_os("HUD_OLDBLUR").is_some() {
+        return i as f64 / count as f64 * OPEN;
+    }
+    ((i as f64 + 0.5) / count as f64 - 0.5) * OPEN
+}
 #[cfg_attr(not(windows), allow(dead_code))]
 pub struct Source {
     pub play: crate::view::Play,
@@ -90,6 +99,21 @@ pub fn start(s: Source, o: Opts, wake: impl Fn() + Send + 'static) {
         wake();
     });
 }
+/// Videos without the window, for checks. `o`: size, tall, frames, best, from, to, seconds of the result.
+#[cfg(feature = "demo")]
+pub fn by_hand(args: &[String], o: &str) {
+    let n: Vec<f64> = o.split(',').map(|x| x.parse().unwrap()).collect();
+    let arg = |k: &str| args.iter().skip_while(|a| *a != k).nth(1).cloned().unwrap();
+    let map = PathBuf::from(arg("--map"));
+    let osu = map.ancestors().nth(3).unwrap().to_path_buf();
+    let play = if args.iter().any(|a| a == "--replay") { crate::view::Play::Replay(arg("--replay").into()) } else { crate::view::Play::Auto(0) };
+    let opts = Opts { h: n[0] as usize, tall: n[1] != 0., fps: n[2] as u32, best: n[3] != 0., range: (n[5] > n[4]).then_some((n[4], n[5])), ..Default::default() };
+    start(Source { play, map, osu, prefs: Prefs::load(), name: format!("check-{}{}{}", o.split(',').next().unwrap(), if opts.tall { "v" } else { "w" }, opts.fps) }, opts, || {});
+    while busy() {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    println!("{:?}", current().unwrap().end.lock());
+}
 #[cfg(not(windows))]
 fn run(_: Source, _: Opts, _: &Job) -> anyhow::Result<PathBuf> {
     let _ = (folder(), win::file_name(""));
@@ -108,7 +132,7 @@ fn run(s: Source, o: Opts, j: &Job) -> anyhow::Result<PathBuf> {
     let gl = Arc::new(gl::Window::new().context("cannot start OpenGL")?);
     let g = gl.gl.clone();
     let mut painter = egui_glow::Painter::new(g.clone(), "", None, false).map_err(|e| anyhow!("OpenGL: {e}"))?;
-    let (shot, fbo) = gl::target(&g, w, h, false)?;
+    let (shot, fbo) = gl::target(&g, w, h, 0)?;
     // Without the mixer the video is still fine, only not as even.
     let mix = if o.blur { gl::Mixer::new(&g, w, h).map_err(|e| crate::config::log(&format!("Video without motion blur: {e:#}"))).ok() } else { None };
 
@@ -124,7 +148,11 @@ fn run(s: Source, o: Opts, j: &Job) -> anyhow::Result<PathBuf> {
     if o.sound {
         v.wait_track(&j.stop);
     }
-    let total = ((b - a) / step).ceil().max(1.) as u32;
+    let scene = if o.tall { &p.look.tall } else { &p.look.wide };
+    let play = ((b - a) / step).ceil().max(1.) as u32;
+    // The result window comes after the last frame of the play.
+    let more = if scene.result { (scene.secs * o.fps as f32).round() as u32 } else { 0 };
+    let total = play + more;
     j.total.store(total, Relaxed);
 
     let dir = folder();
@@ -152,30 +180,40 @@ fn run(s: Source, o: Opts, j: &Job) -> anyhow::Result<PathBuf> {
             if j.stop.load(Relaxed) {
                 break;
             }
-            let at = a + step * n as f64;
-            let count = if mix.is_some() { times(v.far(at, at + step, o.tall) * ppp) } else { 1 };
+            let at = a + step * n.min(play) as f64;
+            let past = n.saturating_sub(play) as f32 / o.fps as f32;
+            if n == play {
+                v.hush();
+            }
+            let count = if mix.is_some() && n < play { times(v.far(at, at + step, o.tall) * ppp) } else { 1 };
             for i in 0..count {
-                let part = i as f64 / count as f64 * OPEN;
-                let mut raw = egui::RawInput { time: Some((n as f64 + part) / o.fps as f64), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, view_size)), max_texture_side: Some(painter.max_texture_side()), ..Default::default() };
+                let part = moment(i, count);
+                let mut raw = egui::RawInput { time: Some((n as f64 + 0.5 + part) / o.fps as f64), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, view_size)), max_texture_side: Some(painter.max_texture_side()), ..Default::default() };
                 raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(ppp);
-                let f = ctx.run_ui(raw, |ui| v.shot(ui, at + step * part, &p));
+                let f = ctx.run_ui(raw, |ui| v.shot(ui, at + step * part, past, &p));
                 let prims = ctx.tessellate(f.shapes, f.pixels_per_point);
                 unsafe { g.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo)) };
                 painter.clear([w as u32, h as u32], [0., 0., 0., 1.]);
                 painter.paint_and_update_textures([w as u32, h as u32], f.pixels_per_point, &prims, &f.textures_delta);
-                if let Some(m) = mix.as_ref().filter(|_| count > 1) {
+                // Every frame takes the same way, also those with one picture: otherwise the whole background changes by a hair.
+                if let Some(m) = &mix {
                     m.add(shot, i == 0, 1. / count as f32);
                 }
             }
             let mut img = free.try_recv().unwrap_or_default();
             img.resize(w * h * 4, 0);
             unsafe {
-                g.bind_framebuffer(glow::FRAMEBUFFER, Some(mix.as_ref().filter(|_| count > 1).map_or(fbo, |m| m.sum)));
+                g.bind_framebuffer(glow::FRAMEBUFFER, Some(mix.as_ref().map_or(fbo, |m| m.sum)));
                 g.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
                 g.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut img)));
             }
             let mut pcm = vec![[0f32; 2]; if o.sound { mp4::RATE / o.fps as usize } else { 0 }];
             sound.render(&mut pcm);
+            if n >= play {
+                // The music goes away together with the picture.
+                let k = ((total - n) as f32 / more as f32).clamp(0., 1.);
+                pcm.iter_mut().flatten().for_each(|x| *x *= k);
+            }
             if tx.send((img, pcm)).is_err() {
                 break;
             }
@@ -207,12 +245,12 @@ mod gl {
         },
         core::{PCSTR, w},
     };
-    /// A picture to draw into. `deep`: with numbers after the point, for adding many pictures up.
-    pub fn target(g: &glow::Context, w: usize, h: usize, deep: bool) -> Result<(glow::Texture, glow::Framebuffer)> {
+    /// A picture to draw into. `deep`: with numbers after the point, for adding many pictures up. 1: about three digits, 2: seven.
+    pub fn target(g: &glow::Context, w: usize, h: usize, deep: u8) -> Result<(glow::Texture, glow::Framebuffer)> {
         unsafe {
             let t = g.create_texture().map_err(|e| anyhow!(e))?;
             g.bind_texture(glow::TEXTURE_2D, Some(t));
-            let (kind, each) = if deep { (glow::RGBA16F, glow::HALF_FLOAT) } else { (glow::RGBA8, glow::UNSIGNED_BYTE) };
+            let (kind, each) = [(glow::RGBA8, glow::UNSIGNED_BYTE), (glow::RGBA16F, glow::HALF_FLOAT), (glow::RGBA32F, glow::FLOAT)][deep as usize];
             g.tex_image_2d(glow::TEXTURE_2D, 0, kind as i32, w as i32, h as i32, 0, glow::RGBA, each, glow::PixelUnpackData::Slice(None));
             for k in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
                 g.tex_parameter_i32(glow::TEXTURE_2D, k, glow::NEAREST as i32);
@@ -239,7 +277,8 @@ mod gl {
             // One large triangle covers the picture.
             const V: &str = "#version 130\nvoid main(){vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);gl_Position=vec4(p,0.,1.);}";
             const F: &str = "#version 130\nuniform sampler2D s;uniform float k;out vec4 o;void main(){o=vec4(texelFetch(s,ivec2(gl_FragCoord.xy),0).rgb*k,k);}";
-            let (_, sum) = target(g, w, h, true)?;
+            // With three digits the sum of a picture that stands still is sometimes one step off, and it flickers.
+            let (_, sum) = target(g, w, h, 2).or_else(|_| target(g, w, h, 1))?;
             unsafe {
                 let prog = g.create_program().map_err(|e| anyhow!(e))?;
                 for (kind, text) in [(glow::VERTEX_SHADER, V), (glow::FRAGMENT_SHADER, F)] {
@@ -342,7 +381,7 @@ mod tests {
         for n in 0..count {
             let mut raw = egui::RawInput { time: Some(n as f64 / fps as f64), screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))), ..Default::default() };
             raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(1.);
-            let o = ctx.run_ui(raw, |ui| v.shot(ui, a + step * n as f64, &p));
+            let o = ctx.run_ui(raw, |ui| v.shot(ui, a + step * n as f64, 0., &p));
             o.textures_delta.set.iter().for_each(|(i, d)| soft.load(*i, d));
             let mut pic = notice::Picture { w, h, px: vec![egui::Color32::BLACK; w * h] };
             for c in ctx.tessellate(o.shapes, o.pixels_per_point) {
@@ -361,6 +400,10 @@ mod tests {
     fn blur() {
         use super::times;
         assert_eq!((times(0.), times(5.), times(60.), times(900.)), (1, 1, 10, 12));
+        for n in 1..=12 {
+            let l: Vec<f64> = (0..n).map(|i| super::moment(i, n)).collect();
+            assert!(l.iter().sum::<f64>().abs() < 1e-9 && l.iter().all(|x| x.abs() < 0.25), "{l:?}");
+        }
         let big = super::Opts::default().size(60.);
         assert!((100.0..200.).contains(&big) && super::Opts { best: false, ..Default::default() }.size(60.) < big * 0.6, "{big}");
     }

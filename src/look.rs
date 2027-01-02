@@ -22,11 +22,12 @@ pub enum Part {
     Keys,
     Timing,
     Health,
+    Promo,
 }
 impl Part {
-    pub const ALL: [Self; 9] = [Self::Title, Self::Accuracy, Self::Pp, Self::Hits, Self::Combo, Self::Ur, Self::Keys, Self::Timing, Self::Health];
+    pub const ALL: [Self; 10] = [Self::Title, Self::Accuracy, Self::Pp, Self::Hits, Self::Combo, Self::Ur, Self::Keys, Self::Timing, Self::Health, Self::Promo];
     pub fn name(self) -> &'static str {
-        ["Map and player", "Accuracy", "pp", "100, 50 and misses", "Combo", "UR", "Keys", "Hit timing", "Health"][self as usize]
+        ["Map and player", "Accuracy", "pp", "100, 50 and misses", "Combo", "UR", "Keys", "Hit timing", "Health", "osu! HUD logo and link"][self as usize]
     }
     /// The side it stands at (0, 1 or 2, across and down), how far from there, and the size.
     fn home(self, tall: bool) -> ([u8; 2], [f32; 2], f32) {
@@ -40,6 +41,7 @@ impl Part {
             (Self::Keys, false) => ([2, 1], [-16., 0.], 1.),
             (Self::Timing, false) => ([1, 2], [0., -14.], 1.),
             (Self::Health, false) => ([0, 0], [20., 76.], 1.),
+            (Self::Promo, false) => ([2, 2], [-18., -16.], 1.),
             // Phones show their own buttons over the top, the bottom and the right side: everything stays next to the play field.
             (Self::Title, true) => ([1, 0], [0., 176.], 1.3),
             (Self::Accuracy, true) => ([0, 0], [52., 316.], 1.4),
@@ -50,6 +52,7 @@ impl Part {
             (Self::Keys, true) => ([2, 2], [-52., -280.], 1.2),
             (Self::Timing, true) => ([1, 2], [0., -252.], 1.3),
             (Self::Health, true) => ([1, 0], [0., 272.], 1.4),
+            (Self::Promo, true) => ([1, 0], [0., 104.], 1.5),
         }
     }
 }
@@ -60,6 +63,9 @@ pub struct Item {
     pub side: [u8; 2],
     pub off: [f32; 2],
     pub size: f32,
+    /// Quarters of a turn to the right.
+    #[serde(default)]
+    pub turn: u8,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Preset {
@@ -80,6 +86,11 @@ pub struct Scene {
     pub explain: bool,
     /// Bars that run away from the keys.
     pub trace: bool,
+    /// The link to the program as a picture for a phone camera.
+    pub qr: bool,
+    /// What came out, after the play, and for how many seconds.
+    pub result: bool,
+    pub secs: f32,
 }
 impl Default for Scene {
     fn default() -> Self {
@@ -88,17 +99,18 @@ impl Default for Scene {
 }
 impl Scene {
     fn new(tall: bool, p: Preset) -> Self {
-        let mut s = Self { items: Part::ALL.iter().map(|p| Self::fresh(*p, tall)).collect(), progress: false, marks: true, explain: false, trace: false };
+        let mut s = Self { items: Part::ALL.iter().map(|p| Self::fresh(*p, tall)).collect(), progress: false, marks: true, explain: false, trace: false, qr: false, result: false, secs: 3. };
         s.preset(p, false);
         s
     }
     fn fresh(part: Part, tall: bool) -> Item {
         let (side, off, size) = part.home(tall);
-        Item { part, on: false, side, off, size }
+        Item { part, on: false, side, off, size, turn: 0 }
     }
     /// `screen`: the name and the time are next to the picture already.
     pub fn preset(&mut self, p: Preset, screen: bool) {
-        for i in &mut self.items {
+        // The link is not a counter: only "Nothing" takes it away.
+        for i in self.items.iter_mut().filter(|i| i.part != Part::Promo || p == Preset::Clean) {
             i.on = match p {
                 Preset::All => i.part != Part::Health,
                 Preset::Few => matches!(i.part, Part::Title | Part::Accuracy | Part::Pp | Part::Combo | Part::Keys),
@@ -107,14 +119,14 @@ impl Scene {
         }
         (self.marks, self.progress) = (p != Preset::Clean, p != Preset::Clean && !screen);
         if p == Preset::Clean {
-            self.explain = false;
+            (self.explain, self.result) = (false, false);
         }
     }
     pub fn is(&self, p: Preset, screen: bool) -> bool {
         let mut s = self.clone();
         s.preset(p, screen);
-        (s.explain, s.trace) = (self.explain, self.trace);
-        s == *self && (p != Preset::Clean || !self.explain)
+        (s.explain, s.trace, s.result) = (self.explain, self.trace, self.result);
+        s == *self && (p != Preset::Clean || !(self.explain || self.result))
     }
     /// Every part is there once, whatever the file says.
     fn fix(&mut self, tall: bool) {
@@ -127,11 +139,14 @@ impl Scene {
                 (i.side, i.off, i.size) = i.part.home(tall);
             }
             i.size = i.size.clamp(SIZE.0, SIZE.1);
+            i.turn %= 4;
         }
+        self.secs = if self.secs.is_finite() { self.secs.clamp(1., 5.) } else { 3. };
     }
     pub fn home(&mut self, tall: bool) {
         for i in &mut self.items {
             (i.side, i.off, i.size) = i.part.home(tall);
+            i.turn = 0;
         }
     }
 }
@@ -260,7 +275,7 @@ fn fade(c: Color32, a: f32) -> Color32 {
 }
 
 /// Shapes of one part and the place it takes. None: nothing to show.
-fn build(p: &Painter, i: &Item, y: &Play, skin: &mut Skin, own: bool, trace: bool, unit: f32) -> Option<(Vec<Shape>, Rect)> {
+fn build(p: &Painter, i: &Item, y: &Play, skin: &mut Skin, own: bool, s: &Scene, unit: f32) -> Option<(Vec<Shape>, Rect)> {
     let u = unit * i.size;
     let mut pen = Pen { p, u, out: vec![], area: Rect::NOTHING };
     let (t, j) = (y.t, y.j);
@@ -323,18 +338,25 @@ fn build(p: &Painter, i: &Item, y: &Play, skin: &mut Skin, own: bool, trace: boo
             let used: Vec<usize> = (0..4).filter(|k| *k < 2 || !y.holds[*k].is_empty()).collect();
             // Somebody who plays with the mouse has no use for empty keys of the keyboard.
             let used: Vec<usize> = if y.holds[..2].iter().all(Vec::is_empty) && used.len() > 2 { used.into_iter().filter(|k| *k > 1).collect() } else { used };
-            let dir = if i.side[0] == 0 { 1. } else { -1. };
+            // A turn puts the keys in a row, the numbers stay upright. The trails run away from the nearest side.
+            let row = i.turn % 2 == 1;
+            let near = i.side[row as usize] == 0;
+            let dir = if near ^ (i.turn > 1) { 1. } else { -1. };
             for (n, k) in used.iter().enumerate() {
-                let b = Rect::from_min_size(pos2(0., n as f32 * (cap + gap)), vec2(cap, cap));
+                let step = n as f32 * (cap + gap);
+                let b = Rect::from_min_size(if row { pos2(step, 0.) } else { pos2(0., step) }, vec2(cap, cap));
                 let l = &y.holds[*k];
                 let count = l.partition_point(|h| h.0 <= t);
                 let col = if k % 2 == 0 { c::accent() } else { c::blue() };
                 // 1 while the key is down, then it goes out quickly.
                 let down = last(count).map_or(0., |n| 1. - ((t - l[n].1) / 110.).clamp(0., 1.)) as f32;
-                if trace {
+                if s.trace {
                     const SPAN: f64 = 1500.;
                     let long = 250. * u;
-                    let from = if dir < 0. { b.min.x } else { b.max.x } + dir * 5. * u;
+                    let (lo, hi) = if row { (b.min.y, b.max.y) } else { (b.min.x, b.max.x) };
+                    let from = if dir < 0. { lo } else { hi } + dir * 5. * u;
+                    let wide = if row { b.x_range() } else { b.y_range() };
+                    let wide = wide.min + cap * 0.22..=wide.max - cap * 0.22;
                     let first = l.partition_point(|h| h.1 < t - SPAN);
                     for h in &l[first..count] {
                         let at = |v: f64| ((t - v.min(t)) / SPAN).clamp(0., 1.) as f32;
@@ -346,7 +368,8 @@ fn build(p: &Painter, i: &Item, y: &Play, skin: &mut Skin, own: bool, trace: boo
                             let (v0, v1) = (p0.max(z), p1.min(a));
                             if v1 > v0 {
                                 let x = [from + dir * v0 * long, from + dir * v1 * long];
-                                let r = Rect::from_x_y_ranges(x[0].min(x[1])..=x[0].max(x[1]), b.min.y + cap * 0.22..=b.max.y - cap * 0.22);
+                                let run = x[0].min(x[1])..=x[0].max(x[1]);
+                                let r = if row { Rect::from_x_y_ranges(wide.clone(), run) } else { Rect::from_x_y_ranges(run, wide.clone()) };
                                 pen.out.push(Shape::rect_filled(r, 0., fade(col, 0.85 * (1. - (p0 + p1) / 2.))));
                             }
                         }
@@ -392,6 +415,40 @@ fn build(p: &Painter, i: &Item, y: &Play, skin: &mut Skin, own: bool, trace: boo
                 pen.out.push(Shape::convex_polygon(vec![q + vec2(0., 5.) * u, q + vec2(-4.5, -2.) * u, q + vec2(4.5, -2.) * u], c::text(), Stroke::NONE));
             }
         }
+        Part::Promo => {
+            let logo = crate::images::logo(p.ctx());
+            let full = Rect::from_min_max(pos2(0., 0.), pos2(1., 1.));
+            if s.qr {
+                let (n, l) = code();
+                // Whole pixels: a camera does not like blurred squares.
+                let px = p.pixels_per_point();
+                let m = ((108. * u / *n as f32 * px).round() / px).max(1. / px);
+                let side = m * (*n as f32 + 6.);
+                let head = 34. * u;
+                pen.rect(Rect::from_min_size(pos2(0., 0.), vec2(side, side + head - 4. * u)), 10. * u, Color32::WHITE);
+                let mut mesh = egui::Mesh::default();
+                for (k, _) in l.iter().enumerate().filter(|x| *x.1) {
+                    let at = pos2(m * (3. + (k % n) as f32), m * (3. + (k / n) as f32));
+                    mesh.add_colored_rect(Rect::from_min_size(at, vec2(m, m)), Color32::from_rgb(16, 14, 24));
+                }
+                pen.out.push(Shape::mesh(mesh));
+                let g = p.layout_no_wrap("osu! HUD".into(), bold(16. * u), Color32::from_rgb(16, 14, 24));
+                let w = 22. * u + 6. * u + g.size().x;
+                let (x, mid) = ((side - w) / 2., side + head / 2. - 8. * u);
+                if let Some(t) = logo {
+                    pen.out.push(Shape::image(t.id(), Rect::from_center_size(pos2(x + 11. * u, mid), vec2(22., 22.) * u), full, Color32::WHITE));
+                }
+                pen.out.push(Shape::galley(pos2(x + 28. * u, mid - g.size().y / 2.), g, Color32::from_rgb(16, 14, 24)));
+            } else {
+                let b = Rect::from_min_size(pos2(0., 0.), vec2(38., 38.) * u);
+                if let Some(t) = logo {
+                    pen.out.push(Shape::image(t.id(), b, full, Color32::WHITE));
+                }
+                pen.area |= b;
+                pen.text(pos2(b.max.x + 10. * u, 0.), Align2::LEFT_TOP, "osu! HUD", bold(17. * u), c::text());
+                pen.text(pos2(b.max.x + 10. * u, 21. * u), Align2::LEFT_TOP, &link(), FontId::proportional(13. * u), c::text().gamma_multiply(0.78));
+            }
+        }
         Part::Health => {
             let l = &y.head.life;
             if l.is_empty() {
@@ -412,7 +469,41 @@ fn build(p: &Painter, i: &Item, y: &Play, skin: &mut Skin, own: bool, trace: boo
             }
         }
     }
+    if i.turn > 0 && i.part != Part::Keys {
+        for _ in 0..i.turn {
+            pen.out.iter_mut().for_each(quarter);
+            pen.area = Rect::from_two_pos(spin(pen.area.min), spin(pen.area.max));
+        }
+    }
     pen.area.is_positive().then_some((pen.out, pen.area))
+}
+fn spin(p: Pos2) -> Pos2 {
+    pos2(-p.y, p.x)
+}
+/// A quarter of a turn to the right around 0, 0.
+fn quarter(s: &mut Shape) {
+    match s {
+        Shape::Vec(l) => l.iter_mut().for_each(quarter),
+        Shape::Text(t) => (t.pos, t.angle) = (spin(t.pos), t.angle + std::f32::consts::FRAC_PI_2),
+        Shape::Rect(r) => r.rect = Rect::from_two_pos(spin(r.rect.min), spin(r.rect.max)),
+        Shape::Circle(c) => c.center = spin(c.center),
+        Shape::LineSegment { points, .. } => points.iter_mut().for_each(|p| *p = spin(*p)),
+        Shape::Path(l) => l.points.iter_mut().for_each(|p| *p = spin(*p)),
+        Shape::Mesh(m) => std::sync::Arc::make_mut(m).vertices.iter_mut().for_each(|v| v.pos = spin(v.pos)),
+        _ => {}
+    }
+}
+/// Where the program lives.
+pub fn link() -> String {
+    format!("github.com/{}", include_str!("repo.txt").trim())
+}
+/// Dark squares of the code with the link, row by row.
+fn code() -> &'static (usize, Vec<bool>) {
+    static CODE: std::sync::OnceLock<(usize, Vec<bool>)> = std::sync::OnceLock::new();
+    CODE.get_or_init(|| {
+        let q = qrcodegen::QrCode::encode_text(&format!("https://{}", link()), qrcodegen::QrCodeEcc::Medium);
+        q.map_or((0, vec![]), |q| (q.size() as usize, (0..q.size().pow(2)).map(|i| q.get_module(i % q.size(), i / q.size())).collect()))
+    })
 }
 pub fn hits(j: &Judged, t: f64) -> [u32; 4] {
     let m = &j.marks;
@@ -438,11 +529,11 @@ fn settle(i: &mut Item, r: Rect, b: Rect) {
     i.off = [(b.min.x - home.x) / u, (b.min.y - home.y) / u];
 }
 
-/// Draws all parts. Returns where they are, for `edit`.
-pub fn paint(p: &Painter, r: Rect, s: &Scene, y: &Play, skin: &mut Skin, own: bool) -> Vec<(Part, Rect)> {
+/// Draws all parts, or only one of them. Returns where they are, for `edit`.
+pub fn paint(p: &Painter, r: Rect, s: &Scene, y: &Play, skin: &mut Skin, own: bool, only: Option<Part>) -> Vec<(Part, Rect)> {
     let mut out = vec![];
-    for i in s.items.iter().filter(|i| i.on) {
-        let Some((shapes, area)) = build(p, i, y, skin, own, s.trace, unit(r)) else { continue };
+    for i in s.items.iter().filter(|i| i.on && only.is_none_or(|o| o == i.part)) {
+        let Some((shapes, area)) = build(p, i, y, skin, own, s, unit(r)) else { continue };
         let to = spot(i, r, area.size());
         let to = (to * p.pixels_per_point()).round() / p.pixels_per_point();
         for mut s in shapes {
@@ -454,21 +545,47 @@ pub fn paint(p: &Painter, r: Rect, s: &Scene, y: &Play, skin: &mut Skin, own: bo
     out
 }
 
-/// Dragging and sizing on the picture itself.
-pub fn edit(ui: &mut Ui, r: Rect, s: &mut Scene, boxes: &[(Part, Rect)]) {
+/// What the mouse holds.
+#[derive(Clone, Copy, PartialEq)]
+enum Grip {
+    /// The part itself. The number is the place of the mouse inside it.
+    Body(Vec2),
+    /// A corner: the opposite one stays, the size was this when the distance was that.
+    Corner(Pos2, f32, f32),
+}
+#[derive(Default)]
+pub struct Hand {
+    pub picked: Option<Part>,
+    grip: Option<Grip>,
+}
+impl Hand {
+    pub fn busy(&self) -> bool {
+        self.grip.is_some()
+    }
+}
+/// Dragging, sizing and turning on the picture itself.
+pub fn edit(ui: &mut Ui, r: Rect, s: &mut Scene, boxes: &[(Part, Rect)], hand: &mut Hand) {
     let u = unit(r);
     let id = ui.id().with("look");
-    let held: Option<(Part, Vec2)> = ui.data(|d| d.get_temp(id));
+    if !ui.input(|i| i.pointer.any_down()) {
+        hand.grip = None;
+    }
+    // The chosen one goes last: its squares are above the others.
+    let mut order: Vec<&(Part, Rect)> = boxes.iter().collect();
+    order.sort_by_key(|b| Some(b.0) == hand.picked);
     let mut hot = None;
-    for (part, b) in boxes {
+    for (part, b) in order {
         let e = ui.interact(b.expand(5.), id.with(*part), Sense::click_and_drag()).on_hover_cursor(CursorIcon::Grab);
         let Some(i) = s.items.iter_mut().find(|i| i.part == *part) else { continue };
+        if e.clicked() || e.drag_started() {
+            hand.picked = Some(*part);
+        }
         if e.drag_started()
             // The mouse has moved a little before this counts as a drag.
             && let Some(q) = ui.input(|i| i.pointer.press_origin()) {
-                ui.data_mut(|d| d.insert_temp(id, (*part, q - b.min)));
+                hand.grip = Some(Grip::Body(q - b.min));
             }
-        if let (true, Some(q), Some((_, grab))) = (e.dragged(), e.interact_pointer_pos(), held.filter(|h| h.0 == *part)) {
+        if let (true, Some(q), Some(Grip::Body(grab))) = (e.dragged(), e.interact_pointer_pos(), hand.grip) {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             let others: Vec<Rect> = boxes.iter().filter(|x| x.0 != *part).map(|x| x.1).collect();
             let (at, lines) = snap(Rect::from_min_size(q - grab, b.size()), r, &others, 16. * u);
@@ -481,42 +598,133 @@ pub fn edit(ui: &mut Ui, r: Rect, s: &mut Scene, boxes: &[(Part, Rect)]) {
                 ui.painter().hline(r.x_range(), y, line);
             }
         }
-        if e.drag_stopped() {
-            ui.data_mut(|d| d.remove_temp::<(Part, Vec2)>(id));
+        if e.contains_pointer() && hand.grip.is_none() {
+            hot = Some(*part);
         }
-        if held.map_or(e.contains_pointer(), |h| h.0 == *part) {
-            hot = Some((*part, *b));
-        } else if ui.rect_contains_pointer(r) {
-            ui.painter().rect_stroke(b.expand(5.), 6., Stroke::new(1., fade(c::text(), 0.22)), StrokeKind::Outside);
+        if Some(*part) != hand.picked && ui.rect_contains_pointer(r) {
+            ui.painter().rect_stroke(b.expand(5.), 4., Stroke::new(1., if hot == Some(*part) { c::accent() } else { fade(c::text(), 0.22) }), StrokeKind::Outside);
         }
     }
-    let Some((part, b)) = hot else { return };
+    let Some((part, b)) = boxes.iter().find(|b| Some(b.0) == hand.picked).copied() else { return };
     let Some(i) = s.items.iter_mut().find(|i| i.part == part) else { return };
+    let inner = b;
     let b = b.expand(5.);
+    ui.painter().rect_stroke(b, 0., Stroke::new(1.6, c::accent()), StrokeKind::Middle);
+    // Squares at the corners, like in OBS. The opposite corner stays where it is.
+    for (n, q) in [b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom()].into_iter().enumerate() {
+        let far = [inner.right_bottom(), inner.left_bottom(), inner.left_top(), inner.right_top()][n];
+        let near = [inner.left_top(), inner.right_top(), inner.right_bottom(), inner.left_bottom()][n];
+        let e = ui.interact(Rect::from_center_size(q, vec2(20., 20.)), id.with(("corner", n)), Sense::drag()).on_hover_cursor(if n % 2 == 0 { CursorIcon::ResizeNwSe } else { CursorIcon::ResizeNeSw });
+        if e.drag_started()
+            && let Some(q) = ui.input(|i| i.pointer.press_origin()) {
+                hand.grip = Some(Grip::Corner(far, (q - far).dot((near - far).normalized()), i.size));
+            }
+        if let (true, Some(q), Some(Grip::Corner(far, was, size))) = (e.dragged(), e.interact_pointer_pos(), hand.grip) {
+            let old = i.size;
+            let long = (q - far).dot((near - far).normalized());
+            i.size = (size * long / was.max(8.)).clamp(SIZE.0, SIZE.1);
+            let v = (near - far) * (i.size / old);
+            settle(i, r, Rect::from_two_pos(far, far + v));
+        }
+        let k = Rect::from_center_size(q, vec2(9., 9.));
+        ui.painter().rect_filled(k, 0., if e.hovered() || e.dragged() { c::text() } else { c::accent() });
+        ui.painter().rect_stroke(k, 0., Stroke::new(1., c::ink()), StrokeKind::Outside);
+    }
     let p = ui.painter();
-    p.rect_stroke(b, 6., Stroke::new(1.6, c::accent()), StrokeKind::Outside);
     let tag = p.layout_no_wrap(format!("{}   {:.0}%", part.name(), i.size * 100.), bold(12.), c::on_accent());
-    let w = tag.size().x + 16. + 24.;
-    let y = if b.min.y - 26. > r.min.y { b.min.y - 24. } else { b.max.y + 3. };
-    let t = Rect::from_min_size(pos2(b.min.x.min(r.max.x - w - 4.).max(r.min.x + 4.), y), vec2(w, 21.));
+    let w = tag.size().x + 16. + 50.;
+    let y = if b.min.y - 34. > r.min.y { b.min.y - 32. } else { b.max.y + 11. };
+    let t = Rect::from_min_size(pos2((b.center().x - w / 2.).min(r.max.x - w - 4.).max(r.min.x + 4.), y), vec2(w, 22.));
     p.rect_filled(t, 6., c::accent());
-    p.galley(t.min + vec2(8., 10.5 - tag.size().y / 2.), tag, c::on_accent());
-    let x = Rect::from_min_size(pos2(t.max.x - 23., t.min.y), vec2(23., 21.));
-    crate::signs::sign(p, x.center(), crate::signs::Sign::Close, c::on_accent(), 0.5);
-    // The wheel, and the plain keys for those without one.
+    p.galley(t.min + vec2(8., 11. - tag.size().y / 2.), tag, c::on_accent());
+    let spot = |n: f32| Rect::from_min_size(pos2(t.max.x - 25. * n, t.min.y), vec2(25., 22.));
+    let small = |n: f32, s: crate::signs::Sign, name: &str, hint: &str| {
+        let e = ui.interact(spot(n), id.with(name), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        if e.hovered() {
+            ui.painter().rect_filled(spot(n), 6., c::accent_hi());
+        }
+        crate::signs::sign(ui.painter(), spot(n).center(), s, c::on_accent(), 0.56);
+        e.on_hover_text(hint).clicked()
+    };
+    let free = hand.grip.is_none();
+    if small(2., crate::signs::Sign::Refresh, "turn", "Turn by 90° (R)") || free && ui.input(|i| i.key_pressed(egui::Key::R) && i.modifiers.is_none()) {
+        i.turn = (i.turn + 1) % 4;
+        settle(i, r, Rect::from_center_size(inner.center(), vec2(inner.height(), inner.width())));
+    }
+    let drop = small(1., crate::signs::Sign::Close, "hide", "Hide (Delete)");
     let wheel = ui.input(|i| i.smooth_scroll_delta().y);
-    if wheel != 0. && held.is_none() {
+    if wheel != 0. && free && ui.rect_contains_pointer(b) {
         let old = i.size;
         i.size = (i.size * (wheel * 0.0012).exp()).clamp(SIZE.0, SIZE.1);
         // It grows from its own middle.
-        let inner = b.shrink(5.);
         settle(i, r, Rect::from_center_size(inner.center(), inner.size() * (i.size / old)));
     }
-    if ui.input(|i| i.pointer.secondary_clicked()) || ui.input(|i| i.key_pressed(egui::Key::Delete)) {
+    if drop || ui.input(|i| i.key_pressed(egui::Key::Delete)) {
         i.on = false;
+        hand.picked = None;
     }
-    if ui.interact(x, id.with("hide"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Hide").clicked() {
-        i.on = false;
+}
+/// What the player can be happy or sad about, after the play. `a`: how visible it is.
+pub fn result(p: &Painter, r: Rect, y: &Play, ur: f32, a: f32) {
+    if a <= 0. {
+        return;
+    }
+    // A phone is small: there the card takes almost the whole width.
+    let u = unit(r) * if r.height() > r.width() { 1.1 } else { 1. };
+    let h = y.head;
+    p.rect_filled(r, 0., Color32::from_black_alpha((a * 150.) as u8));
+    // Autoplay has no score in its file.
+    let more = if h.score > 0 { 82. } else { 0. };
+    let size = vec2(600., 372. + more) * u;
+    let b = Rect::from_center_size(r.center() + vec2(0., (1. - a) * 18. * u), size);
+    p.rect_filled(b, 20. * u, fade(c::ink(), a * 0.94));
+    p.rect_stroke(b, 20. * u, Stroke::new(1.5 * u, fade(c::text(), a * 0.1)), StrokeKind::Inside);
+    let say = |at: Pos2, al: Align2, t: &str, f: FontId, col: Color32| p.text(at, al, t, f, fade(col, a));
+    let short = |s: &str, n: usize| if s.chars().count() > n { s.chars().take(n - 1).collect::<String>() + "…" } else { s.to_owned() };
+    let grade = h.grade();
+    let (letter, col) = (grade.trim_end_matches('H'), grade_color(grade));
+    let letter = if letter == "X" { "SS" } else { letter };
+    // The grade on the left, the name next to it.
+    let g = Rect::from_min_size(b.min + vec2(28., 28.) * u, vec2(112., 112.) * u);
+    p.rect_filled(g, 18. * u, fade(col, a * 0.16));
+    say(g.center(), Align2::CENTER_CENTER, letter, bold(if letter.len() > 1 { 56. } else { 72. } * u), col);
+    let x = g.max.x + 22. * u;
+    let m = mods::name(h.mods);
+    say(pos2(x, g.min.y + 6. * u), Align2::LEFT_TOP, &short(y.title, 27), bold(25. * u), c::text());
+    say(pos2(x, g.min.y + 41. * u), Align2::LEFT_TOP, &short(y.version, 36), FontId::proportional(18. * u), c::dim());
+    let who = say(pos2(x, g.min.y + 74. * u), Align2::LEFT_TOP, &short(&h.player, 24), bold(18. * u), c::text());
+    if !m.is_empty() {
+        say(pos2(who.max.x + 12. * u, who.center().y), Align2::LEFT_CENTER, &format!("+{m}"), bold(16. * u), c::accent());
+    }
+    // Two rows of numbers in boxes.
+    let row = |y0: f32, tall: f32, big: f32, l: &[(&str, String, Color32)]| {
+        let gap = 10. * u;
+        let w = (b.width() - 56. * u - gap * (l.len() as f32 - 1.)) / l.len() as f32;
+        for (n, (name, v, col)) in l.iter().enumerate() {
+            let q = Rect::from_min_size(pos2(b.min.x + 28. * u + (w + gap) * n as f32, b.min.y + y0 * u), vec2(w, tall * u));
+            p.rect_filled(q, 12. * u, fade(c::raise(), a));
+            say(q.center() - vec2(0., 9. * u), Align2::CENTER_CENTER, v, num(big * u), *col);
+            say(pos2(q.center().x, q.max.y - 15. * u), Align2::CENTER_CENTER, name, FontId::proportional(15. * u), c::dim());
+        }
+    };
+    let pp = y.pp.last().map_or("–".into(), |p| format!("{:.0}", p.1));
+    if more > 0. {
+        let q = Rect::from_min_size(b.min + vec2(28., 162.) * u, vec2(b.width() - 56. * u, 72. * u));
+        p.rect_filled(q, 12. * u, fade(c::raise(), a));
+        say(q.left_center() + vec2(20. * u, 0.), Align2::LEFT_CENTER, "Score", FontId::proportional(16. * u), c::dim());
+        say(q.right_center() - vec2(20. * u, 0.), Align2::RIGHT_CENTER, &crate::ui::spaced(h.score as i32), num(38. * u), c::text());
+    }
+    row(162. + more, 84., 31., &[("Accuracy", format!("{:.2}%", h.acc()), c::text()), ("Combo", format!("{}x", h.combo), c::text()), ("pp", pp, c::accent())]);
+    row(258. + more, 84., 25., &[("300", h.hits[0].to_string(), c::blue()), ("100", h.hits[1].to_string(), c::green()), ("50", h.hits[2].to_string(), c::amber()), ("Misses", h.hits[3].to_string(), c::red()), ("UR", format!("{ur:.0}"), c::text())]);
+}
+pub fn grade_color(g: &str) -> Color32 {
+    match g {
+        "XH" | "SH" => Color32::from_rgb(214, 224, 238),
+        "X" | "S" => Color32::from_rgb(255, 205, 92),
+        "A" => c::green(),
+        "B" => c::blue(),
+        "C" => c::violet(),
+        _ => c::red(),
     }
 }
 /// Sticks to the margins, the middle and the edges of other parts.
@@ -588,7 +796,7 @@ mod tests {
         // A damaged or older file.
         let mut l: Look = serde_json::from_str(r#"{"wide":{"items":[{"part":"Pp","on":true,"side":[9,0],"off":[1e9,0],"size":77}]}}"#).unwrap();
         l.fix();
-        assert!(l.wide.items.len() == 9 && l.wide.items[2].on && l.wide.items[2].size <= 3. && l.wide.items[2].off == [-20., 54.], "{:?}", l.wide.items[2]);
+        assert!(l.wide.items.len() == Part::ALL.len() && l.wide.items[2].on && l.wide.items[2].size <= 3. && l.wide.items[2].off == [-20., 54.], "{:?}", l.wide.items[2]);
     }
     #[test]
     fn keys() {

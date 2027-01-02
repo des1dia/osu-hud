@@ -6,7 +6,7 @@ use crate::{
     export::{self, Opts},
     judge::{self, Judged, Kind, Map, Mark, Point, Res},
     kit::{but, dial, flip, foot, group, picks, slim, tiles},
-    look::{self, Part, Preset, Scene},
+    look::{self, Look, Part, Preset, Scene},
     mods,
     osr::{self, Frame, Head, K1, M1},
     player::Prefs,
@@ -193,6 +193,14 @@ pub struct View {
     place: Shot,
     /// The picture on the screen is the one of the video: no hints that the file will not have.
     exact: bool,
+    hand: look::Hand,
+    /// Ctrl + Z: what the counters were before every change, and what was undone.
+    undo: (Vec<Look>, Vec<Look>),
+    /// The counters as they were before the change that is going on, and when it began to rest.
+    calm: (Look, f64),
+    /// When the play was over, and until when to show how the result will look.
+    over: Option<f64>,
+    peek: f64,
     /// When the mouse moved the last time. In full screen the controls go away without it.
     moved: f64,
     ab: (Option<f64>, Option<f64>),
@@ -227,6 +235,8 @@ fn res_color(r: Res) -> Color32 {
 
 /// Kinds of mistakes, by `View::kind`.
 const KINDS: [(Sign, &str); 6] = [(Sign::Target, "All"), (Sign::Aim, "Aim"), (Sign::Clock, "Timing"), (Sign::Stream, "Sliders"), (Sign::Keys, "Taps"), (Sign::Refresh, "Spinners")];
+/// How long the result window takes to come.
+const RISE: f32 = 0.3;
 const SIDE: f32 = 334.;
 const DECK: f32 = 118.;
 
@@ -234,7 +244,7 @@ impl View {
     pub fn new(ctx: &egui::Context, l: Loaded, audio: Audio, osu: PathBuf, p: &Prefs) -> Self {
         let longest = l.map.objs.iter().map(|o| o.end() - o.t).fold(0., f64::max) + 1000.;
         audio.load(Slot::Replay, Some(l.track.clone()));
-        let mut v = Self { bg: l.bg.clone().map(|b| ctx.load_texture("replay-bg", b, TextureOptions::LINEAR)), skins: skin::list(&osu), l, audio, osu, bodies: HashMap::new(), speed: 1., tab: Tab::Errors, graph: Graph::Hard, only: 0, full: false, holds: Default::default(), bare: false, place: Shot::Screen, exact: false, moved: 0., ab: (None, None), drag: None, used: p.clone(), longest, clock: None, video: Opts::default(), focus: None, reveal: false, auto: false, tour: None, go: 0, diffs: vec![], want: None, drilled: None };
+        let mut v = Self { bg: l.bg.clone().map(|b| ctx.load_texture("replay-bg", b, TextureOptions::LINEAR)), skins: skin::list(&osu), l, audio, osu, bodies: HashMap::new(), speed: 1., tab: Tab::Errors, graph: Graph::Hard, only: 0, full: false, holds: Default::default(), bare: false, place: Shot::Screen, exact: false, hand: Default::default(), undo: Default::default(), calm: (p.look.clone(), 0.), over: None, peek: 0., moved: 0., ab: (None, None), drag: None, used: p.clone(), longest, clock: None, video: Opts::default(), focus: None, reveal: false, auto: false, tour: None, go: 0, diffs: vec![], want: None, drilled: None };
         v.l.bg = None;
         v.holds = look::holds(&v.l.frames);
         v.sounds(p);
@@ -332,11 +342,29 @@ impl View {
         }
     }
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn shot(&mut self, ui: &mut Ui, t: f64, p: &Prefs) {
+    /// `past`: seconds since the play was over.
+    pub fn shot(&mut self, ui: &mut Ui, t: f64, past: f32, p: &Prefs) {
         self.clock = Some(t);
         let r = ui.ctx().content_rect();
         let scene = if r.height() > r.width() { &p.look.tall } else { &p.look.wide };
         _ = self.field(ui, r, p, scene);
+        self.result(ui, r, past / RISE, scene);
+    }
+    fn result(&mut self, ui: &Ui, r: Rect, a: f32, scene: &Scene) {
+        let l = &mut self.l;
+        let play = look::Play { head: &l.head, map: &l.map, j: &l.j, pp: &l.pp, holds: &self.holds, title: &l.title, version: &l.version, t: f64::MAX };
+        let a = a.clamp(0., 1.);
+        let p = ui.painter_at(r);
+        look::result(&p, r, &play, l.ur.0, a * (2. - a));
+        // The link is for this very moment: it stays bright.
+        if a > 0. {
+            look::paint(&p, r, scene, &play, &mut l.skin, false, Some(Part::Promo));
+        }
+    }
+    /// The notes are over: only the music goes on.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn hush(&self) {
+        self.audio.volume(Slot::Replay, self.used.master * self.used.music, 0.);
     }
     fn record(&mut self, ui: &mut Ui, p: &mut Prefs) {
         use std::sync::atomic::Ordering::Relaxed;
@@ -404,7 +432,8 @@ impl View {
         }
         o.speed = if slow { self.speed } else { 1. };
         let (a, b) = o.range.unwrap_or((self.l.start, self.l.end));
-        let secs = ((b - a) / 1000. / self.l.map.rate() / o.speed) as f32;
+        let s = if o.tall { &p.look.tall } else { &p.look.wide };
+        let secs = ((b - a) / 1000. / self.l.map.rate() / o.speed) as f32 + if s.result { s.secs } else { 0. };
         ui.add_space(6.);
         ui.label(format!("{}, about {:.0} MB", clock(secs), o.size(secs)));
         ui.label(RichText::new("The picture on the left is the video. Drag the counters to move them, more is in Look.").font(FontId::proportional(13.)).color(c::dim()));
@@ -473,6 +502,15 @@ impl View {
             return false;
         }
         let hit = |k: Key| ui.input(|i| i.key_pressed(k));
+        let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
+        if ctrl {
+            if hit(Key::Z) && !shift {
+                self.back(p, true);
+            } else if hit(Key::Y) || hit(Key::Z) {
+                self.back(p, false);
+            }
+            return false;
+        }
         if hit(Key::S) {
             p.muted ^= true;
         }
@@ -531,6 +569,36 @@ impl View {
         }
         false
     }
+    /// Undoes the last change of the counters, or does it again.
+    fn back(&mut self, p: &mut Prefs, undo: bool) {
+        if self.hand.busy() {
+            return;
+        }
+        self.settle(p, f64::MAX);
+        let (from, to) = if undo { (&mut self.undo.0, &mut self.undo.1) } else { (&mut self.undo.1, &mut self.undo.0) };
+        if let Some(l) = from.pop() {
+            to.push(std::mem::replace(&mut p.look, l));
+            self.calm = (p.look.clone(), 0.);
+        }
+    }
+    /// One drag or one turn of the wheel is one step back, not hundreds.
+    fn settle(&mut self, p: &Prefs, now: f64) {
+        if p.look == self.calm.0 {
+            self.calm.1 = 0.;
+            return;
+        }
+        if self.calm.1 == 0. {
+            self.calm.1 = now;
+        }
+        if now - self.calm.1 > 0.45 || now == f64::MAX {
+            let old = std::mem::replace(&mut self.calm, (p.look.clone(), 0.)).0;
+            self.undo.0.push(old);
+            self.undo.1.clear();
+            if self.undo.0.len() > 100 {
+                self.undo.0.remove(0);
+            }
+        }
+    }
     fn sync(&mut self, ui: &Ui, p: &Prefs) {
         if *p == self.used {
             return;
@@ -566,6 +634,7 @@ impl View {
             if t > self.l.end {
                 self.audio.play(Slot::Replay, false);
                 self.seek(self.l.end);
+                self.over = Some(ui.input(|i| i.time));
             }
             ui.ctx().request_repaint();
         }
@@ -610,12 +679,33 @@ impl View {
         if !self.full && matches!(self.tab, Tab::Look | Tab::Video) {
             let mut c = ui.new_child(egui::UiBuilder::new().max_rect(stage).id_salt("edit"));
             c.set_clip_rect(stage);
-            look::edit(&mut c, stage, &mut look, &boxes);
+            look::edit(&mut c, stage, &mut look, &boxes, &mut self.hand);
             *match shot {
                 Shot::Screen => &mut p.look.screen,
                 Shot::Wide => &mut p.look.wide,
                 Shot::Tall => &mut p.look.tall,
-            } = look;
+            } = look.clone();
+        } else {
+            self.hand.picked = None;
+        }
+        let now = ui.input(|i| i.time);
+        if self.hand.busy() {
+            self.calm.1 = 0.;
+        } else {
+            self.settle(p, now);
+        }
+        if p.look != self.calm.0 {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        // The result after the play, as long as it will be in the video.
+        if self.now() < self.l.end - 60. {
+            self.over = None;
+        }
+        let since = self.over.filter(|_| look.result).map(|o| now - o).or((now < self.peek).then(|| look.secs as f64 - (self.peek - now)));
+        if let Some(s) = since.filter(|s| *s < look.secs as f64 + RISE as f64) {
+            let out = ((look.secs as f64 + RISE as f64 - s) / RISE as f64) as f32;
+            self.result(ui, stage, (s as f32 / RISE).min(out), &look);
+            ui.ctx().request_repaint();
         }
         if self.full {
             close |= self.float(ui, r, bottom, p);
@@ -775,7 +865,10 @@ impl View {
             self.screen(ui.ctx());
         }
         if e.clicked() {
-            self.toggle();
+            // The first click beside a chosen counter only lets it go.
+            if self.hand.picked.take().is_none() {
+                self.toggle();
+            }
         }
         let colors = if p.map_colors && !self.l.map.colors.is_empty() { self.l.map.colors.clone() } else { self.l.skin.combo.clone() };
         let l = &mut self.l;
@@ -941,7 +1034,7 @@ impl View {
         }
         let l = &mut self.l;
         let play = look::Play { head: &l.head, map: &l.map, j: &l.j, pp: &l.pp, holds: &self.holds, title: &l.title, version: &l.version, t };
-        let boxes = look::paint(&painter, r, scene, &play, &mut l.skin, p.look.skin);
+        let boxes = look::paint(&painter, r, scene, &play, &mut l.skin, p.look.skin, None);
         self.point(&painter, r, t, k, scene.explain, at);
         boxes
     }
@@ -1527,7 +1620,7 @@ impl View {
         };
         ui.add_space(2.);
         presets(ui, s, self.place == Shot::Screen);
-        group(ui, "Counters", "Drag them, wheel for size", |ui| {
+        group(ui, "Counters", "Drag, pull a corner, R turns", |ui| {
             ui.spacing_mut().item_spacing.y = 1.;
             for i in &mut s.items {
                 let y = ui.cursor().min.y;
@@ -1537,6 +1630,19 @@ impl View {
                     ui.painter().text(pos2(x - 44., y + 14.), Align2::RIGHT_CENTER, format!("{:.0}%", i.size * 100.), num(12.5), c::dim());
                 }
             }
+            if s.items[Part::Promo as usize].on {
+                ui.horizontal(|ui| {
+                    ui.add_space(12.);
+                    if seg(ui, &mut s.qr, &[(false, "Link"), (true, "QR code")]) && tall {
+                        // The code is higher than the link: above the name there is room for it only at the very top.
+                        let i = &mut s.items[Part::Promo as usize];
+                        let (from, to) = if s.qr { ((104., 1.5), (12., 1.)) } else { ((12., 1.), (104., 1.5)) };
+                        if i.side == [1, 0] && (i.off, i.size) == ([0., from.0], from.1) {
+                            (i.off[1], i.size) = to;
+                        }
+                    }
+                });
+            }
             flip(ui, "Trails of key presses", "Every press runs away from its key: you see its rhythm and length", &mut s.trace);
             flip(ui, "100, 50 and misses on the field", "", &mut s.marks);
             flip(ui, "Explain every mistake", "Shows where you clicked and how late. In the video too", &mut s.explain);
@@ -1544,6 +1650,13 @@ impl View {
             ui.add_space(5.);
             if ui.button("Put everything back in place").clicked() {
                 s.home(tall);
+            }
+        });
+        let now = ui.input(|i| i.time);
+        group(ui, "After the replay", "", |ui| {
+            let on = flip(ui, "Result window", "Grade, accuracy, combo, pp and hits when the replay is over", &mut s.result) && s.result;
+            if s.result && dial(ui, "Seconds", &mut s.secs, (1., 5.), 0.5, 3., |v| format!("{v:.1} s")) || on {
+                self.peek = now + s.secs as f64;
             }
         });
         group(ui, "Skin", "", |ui| {

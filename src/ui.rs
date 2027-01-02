@@ -24,7 +24,7 @@ use std::{
 
 /// Pages of the Player widget.
 #[derive(Clone, Copy, PartialEq, Default)]
-enum Part {
+pub enum Part {
     #[default]
     All,
     Skills,
@@ -637,7 +637,7 @@ fn switch(ui: &mut Ui, t: &str, on: &mut bool) {
     }
 }
 
-fn progress(ui: &mut Ui, t: &Training) {
+pub fn progress(ui: &mut Ui, t: &Training) {
     let day = crate::training::today();
     ui.label(RichText::new("Last 7 days").font(bold(16.)));
     dim(ui, "100 is your usual level. The line is 4 weeks.");
@@ -717,7 +717,11 @@ fn player(ui: &mut Ui, s: &State, page: &mut Part, menu: bool, acts: &mut Vec<Ac
                     Part::All => {}
                     Part::Skills => part_skills(ui, a, s.source),
                     Part::Loss => part_loss(ui, a),
-                    Part::Retry => part_retry(ui, a),
+                    Part::Retry => {
+                        if let Some(c) = part_retry(ui, a, None).map(|i| &a.chokes[i]) {
+                            acts.push(Act::Click(c.set, c.id, format!("{} [{}]", c.title, c.version), None));
+                        }
+                    }
                     Part::Progress => progress(ui, &s.training),
                 })
             });
@@ -785,7 +789,7 @@ fn triple(ui: &mut Ui, items: &[(&str, String)]) {
         }
     }
 }
-fn radar(ui: &mut Ui, a: &Analysis, h: f32) {
+pub fn radar(ui: &mut Ui, a: &Analysis, h: f32) {
     use crate::analyzer::{Accuracy, Consistency};
     let order = [Aim, HighAr, Speed, Stamina, Consistency, Accuracy, LowAr];
     let axes: Vec<(Skill, f32)> = order.iter().filter_map(|k| Some((*k, a.skills.iter().find(|s| s.skill == *k)?.value? as f32))).collect();
@@ -793,7 +797,8 @@ fn radar(ui: &mut Ui, a: &Analysis, h: f32) {
         return skills(ui, a);
     }
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-    let (c, rad) = (r.center() + vec2(0., 5.), h / 2. - 31.);
+    // The names stand outside of the web.
+    let (c, rad) = (r.center() + vec2(0., 5.), (h / 2. - 31.).min(r.width() / 2. - 68.));
     let n = axes.len();
     let at = |i: usize, k: f32| c + Vec2::angled(std::f32::consts::TAU * (i % n) as f32 / n as f32 - std::f32::consts::FRAC_PI_2) * rad * k;
     // Skills usually lie between 60 and 100, so the centre is not zero.
@@ -827,7 +832,7 @@ fn radar(ui: &mut Ui, a: &Analysis, h: f32) {
         p.text(pos2(x, top + 14.), Align2([al, egui::Align::Min]), format!("{v:.0}"), num(16.), col);
     }
 }
-fn part_skills(ui: &mut Ui, a: &Analysis, source: &str) {
+pub fn part_skills(ui: &mut Ui, a: &Analysis, source: &str) {
     skills(ui, a);
     ui.add_space(6.);
     dim(ui, format!("100: as good as your overall top 5. Based on {} plays {source}.", a.count));
@@ -846,7 +851,7 @@ fn part_skills(ui: &mut Ui, a: &Analysis, source: &str) {
         triple(ui, &by);
     }
 }
-fn work(ui: &mut Ui, title: &str, t: &str) {
+pub fn work(ui: &mut Ui, title: &str, t: &str) {
     let w = ui.available_width();
     let g = ui.painter().layout(t.to_owned(), FontId::proportional(13.5), c::text(), w - 28.);
     let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y + 38.), Sense::hover());
@@ -855,7 +860,7 @@ fn work(ui: &mut Ui, title: &str, t: &str) {
     ui.painter().text(r.min + vec2(14., 8.), Align2::LEFT_TOP, title, bold(14.), c::amber());
     ui.painter().galley(r.min + vec2(14., 28.), g, c::text());
 }
-fn part_loss(ui: &mut Ui, a: &Analysis) {
+pub fn part_loss(ui: &mut Ui, a: &Analysis) {
     let Some((acc, miss)) = a.loss else {
         return dim(ui, "Not enough maps with a full calculation yet.");
     };
@@ -883,22 +888,46 @@ fn part_loss(ui: &mut Ui, a: &Analysis) {
     let k = if miss > acc { Skill::Consistency } else { Skill::Accuracy };
     work(ui, if miss > acc { "Misses cost you more" } else { "Accuracy costs you more" }, k.tip());
 }
-fn part_retry(ui: &mut Ui, a: &Analysis) {
+/// Covers for the rows, and where the map of a set is on this computer.
+pub type Covers<'a> = (&'a mut crate::images::Images, &'a dyn Fn(i32) -> Option<std::path::PathBuf>);
+/// Plays that were close to an FC. Returns the one that was clicked.
+pub fn part_retry(ui: &mut Ui, a: &Analysis, images: Option<Covers>) -> Option<usize> {
     if a.chokes.is_empty() {
-        return dim(ui, "No plays with 1–3 misses that would add pp. Nice and clean.");
+        dim(ui, "No plays with 1–3 misses that would add pp. Nice and clean.");
+        return None;
     }
     ui.label(RichText::new("Close to an FC").font(bold(15.)));
-    dim(ui, "What an FC would add to your total pp");
+    dim(ui, "What an FC would add to your total pp. Click a play to open its map.");
     ui.add_space(8.);
-    let top = a.chokes[0].gain;
-    for c in &a.chokes {
-        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.), Sense::hover());
-        ui.painter().rect_filled(r, 8., c::raise());
-        let g = ui.painter().text(r.right_top() + vec2(-12., 8.), Align2::RIGHT_TOP, format!("+{:.1}", c.gain), num(18.), c::green());
-        cut(ui, &c.name, bold(14.), c::text(), r.min + vec2(12., 8.), g.min.x - r.min.x - 24.);
-        ui.painter().text(r.min + vec2(12., 29.), Align2::LEFT_TOP, format!("{:.0} pp now, {:.0} pp for an FC", c.pp, c.fc), FontId::proportional(13.), c::dim());
-        ui.painter().rect_filled(Rect::from_min_size(pos2(r.min.x + 12., r.max.y - 5.), vec2((r.width() - 24.) * c.gain / top, 2.)), 1., c::green());
+    chokes(ui, &a.chokes, images)
+}
+pub fn chokes(ui: &mut Ui, l: &[crate::analyzer::Choke], mut images: Option<Covers>) -> Option<usize> {
+    let mut hit = None;
+    let top = l.first()?.gain;
+    for (i, c) in l.iter().enumerate() {
+        let (r, e) = ui.allocate_exact_size(vec2(ui.available_width(), 58.), Sense::click());
+        let e = e.on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.painter().rect_filled(r, 8., if e.hovered() { c::hover() } else { c::raise() });
+        let mut x = r.min.x + 12.;
+        if r.width() > 320. && let Some(t) = images.as_mut().and_then(|(m, file)| m.get(&format!("card{}", c.set), || crate::images::Job::card(c.set, file(c.set)))) {
+            crate::images::fade(ui, &t, Rect::from_min_size(r.min, vec2(96., r.height())), 8, 44.);
+            x = r.min.x + 104.;
+        }
+        // The arrow says that the row can be opened.
+        let (q, col) = (pos2(r.max.x - 15., r.center().y), if e.hovered() { c::accent() } else { c::dim() });
+        ui.painter().add(egui::Shape::line(vec![q + vec2(-3., -5.), q + vec2(2., 0.), q + vec2(-3., 5.)], Stroke::new(2., col)));
+        let end = r.max.x - 30.;
+        let a = ui.painter().text(pos2(end, r.min.y + 9.), Align2::RIGHT_TOP, format!("+{:.1}", c.gain), num(17.), c::green());
+        let b = ui.painter().text(pos2(end, r.min.y + 31.), Align2::RIGHT_TOP, format!("{:.0} → {:.0} pp", c.pp, c.fc), FontId::proportional(13.), c::dim());
+        cut(ui, &c.title, bold(14.), c::text(), pos2(x, r.min.y + 9.), a.min.x - x - 12.);
+        let w = cut(ui, &format!("{} miss{}", c.misses, if c.misses == 1 { "" } else { "es" }), FontId::proportional(13.), c::red(), pos2(x, r.min.y + 31.), b.min.x - x - 10.) + 8.;
+        cut(ui, &c.version, FontId::proportional(13.), c::dim(), pos2(x + w, r.min.y + 31.), b.min.x - x - w - 10.);
+        ui.painter().rect_filled(Rect::from_min_size(pos2(x, r.max.y - 4.), vec2((end - x) * c.gain / top, 2.)), 1., c::green());
+        if e.clicked() {
+            hit = Some(i);
+        }
     }
+    hit
 }
 fn skills(ui: &mut Ui, a: &Analysis) {
     for k in &a.skills {
