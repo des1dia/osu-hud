@@ -25,7 +25,10 @@ use asdf_overlay_client::{
 use asdf_overlay_surface_util::surface::OverlaySurface;
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Vec2, pos2, vec2};
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{sync::Notify, time::sleep_until};
@@ -186,7 +189,22 @@ async fn play(hub: &Arc<Hub>, wake: &Notify, pid: u32) -> Result<()> {
         let hub = hub.clone();
         crate::wheel::Wheel::new(move || hub.wake())
     };
-    let (mut open, mut icon) = (false, Cursor::Default);
+    // None: the pointer of Windows is hidden, and the overlay draws its own.
+    let (mut open, mut icon) = (false, Some(Cursor::Default));
+    let recorder = Arc::new(AtomicBool::new(false));
+    {
+        let (hub, recorder) = (hub.clone(), Arc::downgrade(&recorder));
+        std::thread::spawn(move || {
+            while let Some(r) = recorder.upgrade() {
+                let now = win::recorder();
+                if r.swap(now, Ordering::Relaxed) != now {
+                    hub.wake();
+                }
+                drop(r);
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        });
+    }
     let mut next = Some(Instant::now());
     let mut last = Instant::now();
     loop {
@@ -322,8 +340,8 @@ async fn play(hub: &Arc<Hub>, wake: &Notify, pid: u32) -> Result<()> {
             input.push(Event::PointerButton { pos: ctx.pointer_latest_pos().unwrap_or_default(), button: PointerButton::Primary, pressed: false, modifiers: mods });
             input.push(Event::PointerGone);
             if open {
-                icon = Cursor::Default;
-                conn.request(SetBlockingCursor { cursor: Some(icon) }).await?;
+                icon = (!recorder.load(Ordering::Relaxed)).then_some(Cursor::Default);
+                conn.request(SetBlockingCursor { cursor: icon }).await?;
             }
             next = Some(Instant::now());
         }
@@ -362,20 +380,26 @@ async fn play(hub: &Arc<Hub>, wake: &Notify, pid: u32) -> Result<()> {
         let screen: Vec2 = px / z;
         let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)), time: Some(start.elapsed().as_secs_f64()), modifiers: mods, events: std::mem::take(&mut input), focused: open, ..Default::default() };
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(z);
-        let out = ctx.run_ui(raw, |ui| hud.frame(ui.ctx(), screen));
+        let own = recorder.load(Ordering::Relaxed);
+        let out = ctx.run_ui(raw, |ui| {
+            hud.frame(ui.ctx(), screen);
+            if own && open {
+                crate::kit::mouse(ui.ctx());
+            }
+        });
         last = Instant::now();
         let delay = out.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         next = last.checked_add(delay).filter(|_| delay < Duration::from_secs(86400));
-        let want = cursor(out.platform_output.cursor_icon);
+        let want = (!own).then(|| cursor(out.platform_output.cursor_icon));
         if let Some(u) = gpu.as_mut().unwrap().1.draw(&ctx, out, size)? {
             if let Err(e) = conn.surface(id).request(u).await {
                 // The surface may have vanished between frames; the event about it is on its way.
                 config::log(&format!("surface: {e:#}"));
             }
         }
-        if open && want as u32 != icon as u32 {
+        if open && want.map(|c| c as u32) != icon.map(|c| c as u32) {
             icon = want;
-            conn.request(SetBlockingCursor { cursor: Some(icon) }).await?;
+            conn.request(SetBlockingCursor { cursor: icon }).await?;
         }
     }
 }

@@ -915,9 +915,8 @@ fn drift(l: &[Score]) -> Option<f32> {
 }
 fn local_top(lib: &Mutex<Library>, pp: &mut PpCalc, player: Option<String>) -> Vec<Score> {
     let l = lib.lock();
-    let player = player.or_else(|| Some(l.db.player.clone()).filter(|p| !p.is_empty()));
     let mut list: Vec<(f32, Score, std::path::PathBuf)> = l
-        .local_scores(player.as_deref())
+        .my_scores(player.as_deref())
         .iter()
         .filter_map(|s| {
             let m = l.by_md5(&s.md5).filter(|m| matches!(m.status, 4 | 5))?;

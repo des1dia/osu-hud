@@ -29,6 +29,14 @@ struct Card {
     pp: f32,
     rank: i32,
     avatar: String,
+    /// Names from before. Old scores on this computer still have them. None: saved by a version that did not ask.
+    past: Option<Vec<String>>,
+}
+/// All names of the account.
+pub fn names() -> Vec<String> {
+    let (c, set): (Card, config::Config) = (config::load(FILE), config::load("config.json"));
+    let user = set.user.map(|u| u.split(',').next().unwrap_or(&u).trim().to_owned());
+    [c.name].into_iter().chain(user).chain(c.past.unwrap_or_default()).filter(|n| !n.is_empty()).collect()
 }
 enum Msg {
     Who(Card),
@@ -76,7 +84,7 @@ impl Me {
         }
         if self.rx.is_none() && self.signed != Some(signed) && let Some(d) = dir {
             // Nothing to show yet, neither skills nor the account.
-            let empty = self.s.analysis.is_none() || signed && self.card.name.is_empty();
+            let empty = self.s.analysis.is_none() || signed && self.card.past.is_none();
             if self.signed.replace(signed).is_some() || empty || old(Duration::from_secs(3600)) {
                 self.load(ctx, d, user);
             }
@@ -117,7 +125,7 @@ impl Me {
             let (mut api, mut pp) = (Api::new(http.clone(), Auth::load()), PpCalc::new(config::data_dir().join("maps"), Some(http)));
             let mut top = config::load::<Cache>("top5.json").top;
             let who = |u: User| {
-                let _ = tx.send(Msg::Who(Card { name: u.name, pp: u.pp, rank: u.rank, avatar: u.avatar }));
+                let _ = tx.send(Msg::Who(Card { name: u.name, pp: u.pp, rank: u.rank, avatar: u.avatar, past: Some(u.past) }));
                 ctx.request_repaint();
             };
             let (online, note) = engine::collect(&lib, &mut api, &mut pp, &mut top, user, &mut |u| who(u));

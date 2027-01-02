@@ -42,6 +42,8 @@ pub struct Setup {
     polled: Option<Instant>,
     /// When we counted the shared replays, and how many there were.
     shared: (Option<Instant>, usize),
+    /// OBS is open, and the player has not read how to record.
+    obs: bool,
 }
 
 #[derive(Default)]
@@ -78,8 +80,26 @@ pub struct Year {
     pub count: u32,
     pub acc: f32,
     pub stars: f32,
-    pub hard: f32,
-    pub best: Option<(f32, String)>,
+    /// Stars and pp of the two best plays.
+    pub hard: Option<(f32, Play)>,
+    pub best: Option<(f32, Play)>,
+}
+/// One play of a year, to find it again.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Play {
+    pub set: i32,
+    pub id: i32,
+    pub md5: String,
+    pub score: u32,
+    pub title: String,
+    /// The difficulty and the mods.
+    pub version: String,
+}
+impl Play {
+    fn new(m: &crate::osudb::Map, s: &crate::osudb::LocalScore) -> Self {
+        let n = crate::mods::name(s.mods);
+        Self { set: m.set, id: m.id, md5: m.md5.to_string(), score: s.score, title: m.title.to_string(), version: format!("{}{}", m.version, if n.is_empty() { n } else { format!(" +{n}") }) }
+    }
 }
 pub fn year(unix: i64) -> i32 {
     let mut y = 1970 + (unix / 31_556_952) as i32;
@@ -99,7 +119,7 @@ fn years(l: &Library, mut send: impl FnMut(Vec<Year>)) {
     };
     let mut by: std::collections::BTreeMap<i32, Vec<crate::osudb::LocalScore>> = Default::default();
     // osu! did not exist before 2007: such dates are junk.
-    for s in l.local_scores(None).into_iter().filter(|s| s.date > 1_167_600_000) {
+    for s in l.my_scores(None).into_iter().filter(|s| s.date > 1_167_600_000 && s.mods & crate::mods::HELP == 0) {
         by.entry(year(s.date)).or_default().push(s);
     }
     let map = |s: &crate::osudb::LocalScore| l.by_md5(&s.md5).map(|m| (m, m.stars[Class::of(s.mods).unwrap_or(Class::NM) as usize]));
@@ -108,7 +128,7 @@ fn years(l: &Library, mut send: impl FnMut(Vec<Year>)) {
         .rev()
         .map(|(y, v)| {
             let st: Vec<f32> = v.iter().filter_map(|s| map(s).map(|m| m.1)).filter(|s| *s > 0.).collect();
-            let clean = v.iter().filter(|s| s.mods & 1 == 0).filter_map(|s| map(s).map(|m| m.1)).fold(0., f32::max);
+            let clean = v.iter().filter(|s| s.mods & 1 == 0).filter_map(|s| map(s).map(|m| (m.1, m.0, s))).filter(|m| m.0 > 0.).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(n, m, s)| (n, Play::new(m, s)));
             let acc = v.iter().map(|s| osr::accuracy([s.n300 as u32, s.n100 as u32, s.n50 as u32, s.misses as u32])).sum::<f32>() / v.len() as f32;
             Year { year: *y, count: v.len() as u32, acc, stars: st.iter().sum::<f32>() / st.len().max(1) as f32, hard: clean, best: None }
         })
@@ -132,7 +152,7 @@ fn years(l: &Library, mut send: impl FnMut(Vec<Year>)) {
             let hits = [s.n300 as u32, s.n100 as u32, s.n50 as u32, s.misses as u32];
             let ask = Ask { id: m.id, md5: &m.md5, local: l.osu_file(m.id, &m.md5), mods: s.mods, lazer: false, acc: osr::accuracy(hits), play: Some(Hit { combo: s.combo as u32, hits, misses: hits[3], score: s.score }) };
             if let Some(p) = calc.calc(&ask, false).map(|c| c.pp).filter(|p| y.best.as_ref().is_none_or(|b| *p > b.0)) {
-                y.best = Some((p, m.title.to_string()));
+                y.best = Some((p, Play::new(m, s)));
             }
         }
     }
@@ -261,7 +281,7 @@ impl Setup {
         config::save("config.json", &self.cfg);
     }
     pub fn new(ctx: &egui::Context) -> Self {
-        let mut s = Self { cfg: config::load("config.json"), auth: Auth::load(), secret: String::new(), form: false, lib: None, fresh: false, replays: None, years: vec![], scan: None, login: None, error: None, recording: false, running: false, status: None, polled: None, update: Default::default(), again: false, shared: (None, 0) };
+        let mut s = Self { cfg: config::load("config.json"), auth: Auth::load(), secret: String::new(), form: false, lib: None, fresh: false, replays: None, years: vec![], scan: None, login: None, error: None, recording: false, running: false, status: None, polled: None, update: Default::default(), again: false, shared: (None, 0), obs: false };
         s.scan(ctx);
         s
     }
@@ -271,7 +291,7 @@ impl Setup {
         std::thread::spawn(move || {
             let mut l = Library::open(d, config::downloads_dir());
             let mut seen = HashMap::new();
-            let (mut scores, mut first) = (None, true);
+            let (mut scores, mut first, mut names) = (None, true, vec![]);
             let stamp = |l: &Library| replay_dirs(&l.dir).map(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok());
             loop {
                 if tx.send(Msg::Local(local(&l))).is_err() {
@@ -285,8 +305,9 @@ impl Setup {
                     }
                     ctx.request_repaint();
                     let db = std::fs::metadata(l.dir.join("scores.db")).and_then(|m| m.modified()).ok();
-                    if db != scores || db.is_none() && scores.is_none() && first {
-                        (scores, first) = (db, false);
+                    let who = crate::home::names();
+                    if db != scores || who != names || first {
+                        (scores, first, names) = (db, false, who);
                         years(&l, |y| {
                             let _ = tx.send(Msg::Years(y));
                             ctx.request_repaint();
@@ -294,7 +315,7 @@ impl Setup {
                     }
                     // A scan that finds nothing new changes nothing: the lists are long.
                     let mut new = false;
-                    while !new && s == stamp(&l) {
+                    while !new && s == stamp(&l) && names == crate::home::names() {
                         std::thread::sleep(Duration::from_secs(if l.waits() { 1 } else { 2 }));
                         rest();
                         if l.changed() {
@@ -343,6 +364,7 @@ impl Setup {
         if self.polled.is_none_or(|t| t.elapsed() > Duration::from_millis(900)) {
             self.polled = Some(Instant::now());
             self.running = win::overlay_running();
+            self.obs = !self.cfg.obs_told && win::recorder();
             self.status = Some(config::load::<(bool, String)>("status.json")).filter(|s| self.running && !s.1.is_empty());
         }
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -406,6 +428,13 @@ fn row(ui: &mut egui::Ui, name: &str, hint: &str, f: impl FnOnce(&mut egui::Ui))
 }
 fn mark(ui: &mut egui::Ui, ok: bool, t: impl Into<String>) {
     ui.label(RichText::new(t).color(if ok { c::green() } else { c::red() }));
+}
+/// Which source of OBS shows osu! together with the HUD.
+fn obs_help(m: Mode) -> &'static str {
+    match m {
+        Mode::Inject => "Add a Game Capture source and turn on “Capture third-party overlays (such as steam)”. In true fullscreen, Display Capture and Window Capture can freeze.",
+        Mode::Desktop => "Add a Display Capture source. Game Capture shows osu! without the HUD.",
+    }
 }
 fn dim(ui: &mut egui::Ui, t: &str) {
     ui.label(RichText::new(t).color(c::dim()));
@@ -657,6 +686,10 @@ impl Setup {
                 self.scan(&ctx);
             }
     }
+    /// How to record, for a player who has OBS open and has not read it yet.
+    pub fn obs_tip(&self) -> Option<&'static str> {
+        (self.obs && !self.cfg.obs_told).then(|| obs_help(self.cfg.mode))
+    }
     fn mode_ui(&mut self, ui: &mut egui::Ui) {
         if seg(ui, &mut self.cfg.mode, &[(Mode::Inject, "Fullscreen"), (Mode::Desktop, "Borderless or windowed")]) {
             self.store();
@@ -665,6 +698,9 @@ impl Setup {
             Mode::Inject => "The HUD attaches to osu!, like the Steam overlay. osu! has not approved this, so the risk is yours.",
             Mode::Desktop => "A transparent window above the game. Not visible in true fullscreen.",
         });
+        ui.add_space(6.);
+        ui.label(RichText::new("Recording with OBS").font(bold(14.)));
+        dim(ui, obs_help(self.cfg.mode));
     }
     fn start_ui(&mut self, ui: &mut egui::Ui) {
         if seg(ui, &mut self.cfg.autostart, &[(false, "Off"), (true, "On")]) {

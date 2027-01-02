@@ -78,7 +78,7 @@ impl Hotkey {
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { mode: Mode::Inject, get: Get::Auto, hotkey: Hotkey::default(), osu_dir: None, no_hud: false, user: None, slow_jump: false, hidden_players: vec![], autostart: false, ready: false, quit_after: false, size: 1., close: Close::Ask, tray_told: false, pings: true, news: true, later: (String::new(), 0) }
+        Self { mode: Mode::Inject, get: Get::Auto, hotkey: Hotkey::default(), osu_dir: None, no_hud: false, user: None, slow_jump: false, hidden_players: vec![], autostart: false, ready: false, quit_after: false, size: 1., close: Close::Ask, tray_told: false, pings: true, news: true, later: (String::new(), 0), obs_told: false }
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +107,8 @@ pub struct Config {
     pub news: bool,
     /// The version the player did not want, and the day. The window comes again the next day.
     pub later: (String, i32),
+    /// The player has read how to record with OBS.
+    pub obs_told: bool,
 }
 /// A window is stored as a share of the free space: after a resolution change it stays at its edge.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]

@@ -9,6 +9,8 @@ pub const HT: u32 = 256;
 pub const NC: u32 = 512;
 pub const FL: u32 = 1024;
 pub const AP: u32 = 8192;
+/// The game helps or plays itself: Relax, Autoplay, Autopilot, Cinema, Target Practice. Such plays say nothing about you.
+pub const HELP: u32 = RX | AP | 1 << 11 | 1 << 22 | 1 << 23;
 /// ScoreV2: its score says nothing about the combo.
 pub const V2: u32 = 1 << 29;
 const NAMES: [(&str, u32); 11] = [("NF", NF), ("EZ", EZ), ("HD", HD), ("HR", HR), ("DT", DT), ("RX", RX), ("HT", HT), ("NC", NC | DT), ("FL", FL), ("SO", 4096), ("AP", AP)];

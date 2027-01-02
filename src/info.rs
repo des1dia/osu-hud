@@ -213,7 +213,7 @@ impl Info {
     pub fn diff(&self) -> Option<&Diff> {
         self.set.diffs.get(self.sel)
     }
-    pub fn show(&mut self, ui: &mut Ui, images: &mut Images, st: Status, full: bool, waiting: bool, direct: bool, listening: bool, busy: bool, offset: &mut f32, reps: &[&Rep]) -> Option<Ask> {
+    pub fn show(&mut self, ui: &mut Ui, images: &mut Images, worth: &mut crate::reps::Worth, st: Status, full: bool, waiting: bool, direct: bool, listening: bool, busy: bool, offset: &mut f32, reps: &[&Rep]) -> Option<Ask> {
         for (id, m, r) in self.rx.try_iter() {
             self.calc.insert((id, m), Some(r));
         }
@@ -380,7 +380,7 @@ impl Info {
             }
             if !reps.is_empty() {
                 ui.label(RichText::new("Replays on this difficulty").font(bold(15.)));
-                if let Some((i, _)) = rows(ui, images, reps, false, None) {
+                if let Some((i, _)) = rows(ui, images, worth, reps, false, None) {
                     ask = Some(Ask::Replay(i));
                 }
             }

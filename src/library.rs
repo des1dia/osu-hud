@@ -314,10 +314,27 @@ impl Library {
         let m = self.by_md5(md5).or_else(|| self.by_id.get(&id).map(|i| &self.db.maps[*i as usize]))?;
         Some(self.songs.join(&*m.folder).join(&*m.file))
     }
-    pub fn local_scores(&self, player: Option<&str>) -> Vec<LocalScore> {
+    /// Your scores on this computer. The same file has plays of other people too: of friends who played here, and of
+    /// replays that were opened in osu!. `also`: one more name of yours.
+    pub fn my_scores(&self, also: Option<&str>) -> Vec<LocalScore> {
         let all = fs::read(self.dir.join("scores.db")).ok().and_then(|b| osudb::parse_scores(&b).ok()).unwrap_or_default();
-        all.into_iter().filter(|s| player.is_none_or(|p| s.player.to_lowercase() == p.to_lowercase())).collect()
+        let me: Vec<String> = crate::home::names().into_iter().chain([self.db.player.to_string()]).chain(also.map(str::to_owned)).collect();
+        own(all, &me)
     }
+}
+
+/// Only plays by these names. Without a single name nobody can tell whose they are, so all stay.
+fn own(all: Vec<LocalScore>, me: &[String]) -> Vec<LocalScore> {
+    let me: Vec<String> = me.iter().map(|n| n.trim().to_lowercase()).filter(|n| !n.is_empty()).collect();
+    all.into_iter().filter(|s| me.is_empty() || me.contains(&s.player.trim().to_lowercase())).collect()
+}
+#[cfg(test)]
+#[test]
+fn whose_scores() {
+    let s = |p: &str| LocalScore { player: p.into(), ..Default::default() };
+    let all = || vec![s("des1dia"), s("PLOXARU"), s("Old Name"), s("DES1DIA")];
+    let n = |me: &[&str]| own(all(), &me.iter().map(|m| m.to_string()).collect::<Vec<_>>()).len();
+    assert_eq!([n(&["des1dia", ""]), n(&["des1dia", "old name "]), n(&["", ""]), n(&["nobody"])], [2, 3, 4, 0]);
 }
 
 /// Our own copy of a map file, for maps that are not installed.

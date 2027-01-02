@@ -75,7 +75,7 @@ mod imp {
     pub fn unprotect(b: &[u8]) -> Option<Vec<u8>> {
         crypt(b, false).ok()
     }
-    fn processes(name: &str) -> Vec<u32> {
+    fn processes(names: &[&str]) -> Vec<u32> {
         let mut out = vec![];
         unsafe {
             let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
@@ -83,7 +83,8 @@ mod imp {
             let mut ok = Process32FirstW(snap, &mut e).is_ok();
             while ok {
                 let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
-                if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case(name) {
+                let exe = String::from_utf16_lossy(&e.szExeFile[..n]);
+                if names.iter().any(|n| exe.eq_ignore_ascii_case(n)) {
                     out.push(e.th32ProcessID);
                 }
                 ok = Process32NextW(snap, &mut e).is_ok();
@@ -92,9 +93,13 @@ mod imp {
         }
         out
     }
+    /// Is OBS open? Only the name of the process is looked at.
+    pub fn recorder() -> bool {
+        !processes(&["obs64.exe", "obs32.exe", "Streamlabs Desktop.exe", "Streamlabs OBS.exe"]).is_empty()
+    }
     /// The running osu!stable. A process that has ended stays in the Windows list while anyone holds a handle to it, and lazer has the same exe name: both are skipped.
     pub fn find_osu() -> Option<u32> {
-        processes("osu!.exe").into_iter().find(|id| match Process::open(*id) {
+        processes(&["osu!.exe"]).into_iter().find(|id| match Process::open(*id) {
             Ok(p) => p.alive() && !p.path().is_some_and(|p| p.with_file_name("osu.Game.dll").exists()),
             // No access: osu! runs as administrator. It is there.
             Err(e) => e.downcast_ref::<windows::core::Error>().is_some_and(|e| e.code() == E_ACCESSDENIED),
@@ -315,7 +320,7 @@ mod imp {
     fn strays() {
         let Ok(exe) = std::env::current_exe() else { return };
         let Some(name) = exe.file_name().map(|n| n.to_string_lossy().into_owned()) else { return };
-        for id in processes(&name).into_iter().filter(|id| *id != std::process::id()) {
+        for id in processes(&[&name]).into_iter().filter(|id| *id != std::process::id()) {
             let Ok(p) = Process::open(id) else { continue };
             if p.path().is_none_or(|p| !p.to_string_lossy().eq_ignore_ascii_case(&exe.to_string_lossy())) || p.age().is_none_or(|a| a < 10.) {
                 continue;
@@ -724,6 +729,9 @@ mod imp {
     }
     pub fn find_osu() -> Option<u32> {
         None
+    }
+    pub fn recorder() -> bool {
+        std::env::var_os("HUD_OBS").is_some()
     }
     #[cfg_attr(feature = "demo", allow(dead_code))]
     pub fn has_window(_: u32) -> bool {

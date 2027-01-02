@@ -61,7 +61,7 @@ pub fn ago(last: i64, now: i64) -> String {
 /// Installed sets that were played, whenever it was.
 pub fn local(l: &Library) -> Vec<Past> {
     let mut scores: HashMap<Box<str>, (i64, u32)> = HashMap::new();
-    for s in l.local_scores(None) {
+    for s in l.my_scores(None) {
         let e = scores.entry(s.md5).or_default();
         *e = (e.0.max(s.date), e.1 + 1);
     }

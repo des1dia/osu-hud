@@ -264,7 +264,7 @@ fn read(raw: &[u8], folder: &str, file: &str, set: i32) -> Option<Map> {
     })
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LocalScore {
     pub md5: Box<str>,
     pub player: Box<str>,

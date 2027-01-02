@@ -102,6 +102,10 @@ impl PpCalc {
         c.bytes(&Ask { id, md5: "", local: None, mods: 0, lazer: false, acc: 0., play: None }, true)?;
         Some(c.cache.join(format!("{id}.osu")))
     }
+    /// How many notes the map has, if `calc` has just read it.
+    pub fn notes(&self, a: &Ask) -> Option<u32> {
+        self.diff.get(&(name(a), a.mods, a.lazer)).map(|d| d.n_circles + d.n_sliders + d.n_spinners)
+    }
     pub fn calc(&mut self, a: &Ask, net: bool) -> Option<Calc> {
         if a.mods & (RX | AP) != 0 {
             return None;

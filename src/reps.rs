@@ -4,21 +4,77 @@ use crate::{
     launcher::{card_key, date, ink},
     look::grade_color,
     mods,
-    setup::{Rep, Year, year},
+    pp::{Ask, Hit, PpCalc},
+    setup::{Play, Rep, Year, year},
     theme::*,
     ui::{cut, spaced},
     view::{Icon, icon},
     win,
 };
 use eframe::egui::{self, Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::mpsc,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum RowAct {
     Open,
     Map,
     Save,
+    Show,
     Send,
+}
+type Key = (String, u32, [u32; 4], u32, i32);
+/// pp of replays. Counted in the background, and only for rows that have been on the screen.
+pub struct Worth {
+    known: HashMap<Key, Option<f32>>,
+    ask: mpsc::Sender<(Key, std::path::PathBuf)>,
+    got: mpsc::Receiver<(Key, f32)>,
+}
+impl Worth {
+    pub fn new(ctx: &egui::Context) -> Self {
+        let ((ask, jobs), (tx, got), ctx) = (mpsc::channel::<(Key, std::path::PathBuf)>(), mpsc::channel(), ctx.clone());
+        std::thread::spawn(move || {
+            let (mut calc, mut wait) = (PpCalc::new(crate::config::data_dir().join("maps"), None), vec![]);
+            loop {
+                if wait.is_empty() {
+                    let Ok(j) = jobs.recv() else { return };
+                    wait.push(j);
+                }
+                // The last rows first: they are what the player looks at now.
+                wait.extend(jobs.try_iter());
+                let Some((k, file)) = wait.pop() else { continue };
+                if let Some(p) = worth(&mut calc, &k, file) {
+                    if tx.send((k, p)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            }
+        });
+        Self { known: HashMap::new(), ask, got }
+    }
+    fn get(&mut self, r: &Rep) -> Option<f32> {
+        for (k, p) in self.got.try_iter() {
+            self.known.insert(k, Some(p));
+        }
+        let (h, file) = (&r.head, r.file.as_ref()?);
+        let k = (h.md5.clone(), h.mods, h.hits, h.combo, h.score);
+        if let Some(p) = self.known.get(&k) {
+            return *p;
+        }
+        let _ = self.ask.send((k.clone(), file.clone()));
+        self.known.insert(k, None);
+        None
+    }
+}
+/// None for a play that was not finished or had the help of the game: osu! gives nothing for it.
+fn worth(calc: &mut PpCalc, (md5, mods, hits, combo, score): &Key, file: std::path::PathBuf) -> Option<f32> {
+    let play = Hit { combo: *combo, hits: *hits, misses: hits[3], score: (*score).max(0) as u32 };
+    let ask = Ask { id: 0, md5, local: Some(file), mods: *mods, lazer: false, acc: crate::osr::accuracy(*hits), play: Some(play) };
+    let pp = calc.calc(&ask, false)?.pp;
+    (hits.iter().sum::<u32>() >= calc.notes(&ask)?).then_some(pp)
 }
 const ROW: f32 = 64.;
 const GAP: f32 = 6.;
@@ -34,7 +90,7 @@ fn day_name(d: i64, today: i64) -> String {
     }
 }
 /// Replays, newest first. `full`: with days, covers and buttons. Otherwise all of them are of one map.
-pub fn rows(ui: &mut Ui, images: &mut Images, list: &[&Rep], full: bool, me: Option<&str>) -> Option<(usize, RowAct)> {
+pub fn rows(ui: &mut Ui, images: &mut Images, worths: &mut Worth, list: &[&Rep], full: bool, me: Option<&str>) -> Option<(usize, RowAct)> {
     let mut hit = None;
     // Where everything stands: days make the rows uneven.
     let (mut y, mut last) = (0., None);
@@ -64,14 +120,15 @@ pub fn rows(ui: &mut Ui, images: &mut Images, list: &[&Rep], full: bool, me: Opt
         let from = tops.partition_point(|t| t + ROW < view.min.y);
         for (i, t) in tops.iter().enumerate().skip(from).take_while(|t| *t.1 < view.max.y) {
             let r = Rect::from_min_size(o + vec2(0., *t), vec2(w, ROW));
-            if let Some(a) = one(ui, images, r, i, list[i], full, me) {
+            if let Some(a) = one(ui, images, worths.get(list[i]), r, i, list[i], full, me) {
                 hit = Some((i, a));
             }
         }
     });
     hit
 }
-fn one(ui: &mut Ui, images: &mut Images, r: Rect, i: usize, q: &Rep, full: bool, me: Option<&str>) -> Option<RowAct> {
+#[allow(clippy::too_many_arguments)]
+fn one(ui: &mut Ui, images: &mut Images, pp: Option<f32>, r: Rect, i: usize, q: &Rep, full: bool, me: Option<&str>) -> Option<RowAct> {
     let (h, ok) = (&q.head, q.file.is_some());
     let e = ui.interact(r, ui.id().with(("rep", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     // The pointer may be over a button of this row.
@@ -113,15 +170,14 @@ fn one(ui: &mut Ui, images: &mut Images, r: Rect, i: usize, q: &Rep, full: bool,
     };
     if over && full {
         let saved = h.path.parent().is_some_and(|d| d.ends_with("Replays"));
-        let folder = if saved { "Show the .osr file" } else { "Save as .osr to the osu! Replays folder" };
-        for (a, tip, on) in [(RowAct::Save, folder, true), (RowAct::Map, "Open the map page", ok), (RowAct::Send, "Send to a friend", true)] {
+        for (a, tip, on) in [(RowAct::Show, "Show the file in its folder", true), (RowAct::Save, "Save as .osr to the osu! Replays folder", !saved), (RowAct::Map, "Open the map page", ok), (RowAct::Send, "Send to a friend", true)] {
             if !on {
                 continue;
             }
             let b = Rect::from_center_size(pos2(right - 15., r.center().y), Vec2::splat(34.));
             let e = ui.interact(b, ui.id().with(("act", a as u8, i)), Sense::click()).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
             p.circle_filled(b.center(), 17., if e.hovered() { c::accent() } else { c::hover() });
-            sign(&p, b.center(), a, saved, if e.hovered() { c::on_accent() } else { c::text() });
+            sign(&p, b.center(), a, if e.hovered() { c::on_accent() } else { c::text() });
             if e.clicked() {
                 act = Some(a);
             }
@@ -130,7 +186,7 @@ fn one(ui: &mut Ui, images: &mut Images, r: Rect, i: usize, q: &Rep, full: bool,
     } else {
         p.text(pos2(right, r.center().y), Align2::RIGHT_CENTER, when(), num(13.5), c::dim());
     }
-    right = r.max.x - if full { 136. } else { 116. };
+    right = r.max.x - if full { 172. } else { 116. };
     let miss = h.hits[3];
     let (t, mc) = match miss {
         0 => ("No misses".to_owned(), c::green()),
@@ -138,9 +194,13 @@ fn one(ui: &mut Ui, images: &mut Images, r: Rect, i: usize, q: &Rep, full: bool,
         n => (format!("{n} misses"), c::red()),
     };
     p.text(pos2(right, y1), Align2::RIGHT_CENTER, format!("{:.2}%", h.acc()), num(17.), c::text());
+    if let Some(v) = pp {
+        let u = p.text(pos2(right - 74., y1 + 1.5), Align2::RIGHT_CENTER, "pp", num(12.5), c::accent());
+        p.text(pos2(u.min.x - 3., y1), Align2::RIGHT_CENTER, spaced(v.round() as i32), num(17.), c::accent());
+    }
     let b = p.text(pos2(right, y2), Align2::RIGHT_CENTER, t, FontId::proportional(13.), mc).min.x;
     p.text(pos2(b - 9., y2), Align2::RIGHT_CENTER, format!("{}x", h.combo), num(13.), c::dim());
-    let (x, end) = (g.max.x + 14., right - 130.);
+    let (x, end) = (g.max.x + 14., right - 148.);
     // The mods stand right after the name, so the name gets what they leave.
     let m = mods::name(h.mods);
     let chip = (!m.is_empty()).then(|| p.layout_no_wrap(m, bold(12.), c::accent()));
@@ -170,7 +230,7 @@ fn fade(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 /// Small drawings for the buttons of a row.
-fn sign(p: &Painter, o: Pos2, a: RowAct, saved: bool, col: Color32) {
+fn sign(p: &Painter, o: Pos2, a: RowAct, col: Color32) {
     let s = Stroke::new(1.7, col);
     let line = |l: &[(f32, f32)]| _ = p.add(Shape::line(l.iter().map(|q| o + vec2(q.0, q.1)).collect(), s));
     match a {
@@ -185,7 +245,7 @@ fn sign(p: &Painter, o: Pos2, a: RowAct, saved: bool, col: Color32) {
                 p.rect_stroke(Rect::from_center_size(o + vec2(x, y), Vec2::splat(5.5)), 1.5, s, egui::StrokeKind::Middle);
             }
         }
-        RowAct::Save if saved => line(&[(-7.5, 5.5), (-7.5, -6.), (-2.5, -6.), (-0.5, -3.5), (7.5, -3.5), (7.5, 5.5), (-7.5, 5.5)]),
+        RowAct::Show => line(&[(-7.5, 5.5), (-7.5, -6.), (-2.5, -6.), (-0.5, -3.5), (7.5, -3.5), (7.5, 5.5), (-7.5, 5.5)]),
         RowAct::Save => {
             line(&[(0., -7.), (0., 3.)]);
             line(&[(-4., -1.), (0., 3.), (4., -1.)]);
@@ -194,17 +254,17 @@ fn sign(p: &Painter, o: Pos2, a: RowAct, saved: bool, col: Color32) {
         RowAct::Open => {}
     }
 }
-/// One panel: years to choose from and the numbers of the chosen one.
-pub fn years(ui: &mut Ui, pick: &mut Option<i32>, l: &[Rep], local: &[Year], plays: &HashMap<i32, u32>) {
+/// One panel: years to choose from and the numbers of the chosen one. Returns a play that was clicked.
+pub fn years(ui: &mut Ui, pick: &mut Option<i32>, l: &[Rep], local: &[Year], plays: &HashMap<i32, u32>) -> Option<Play> {
     let mut reps: BTreeMap<i32, u32> = BTreeMap::new();
     l.iter().filter(|r| r.head.date > 1_167_600_000).for_each(|r| *reps.entry(year(r.head.date)).or_default() += 1);
     let mut all: std::collections::BTreeSet<i32> = reps.keys().copied().collect();
     all.extend(local.iter().map(|y| y.year));
     all.extend(plays.keys());
     if all.is_empty() {
-        return;
+        return None;
     }
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 10., 122.), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - 10., 136.), Sense::hover());
     ui.painter().rect_filled(r, 12., c::panel());
     let top = Rect::from_min_size(r.min + vec2(14., 12.), vec2(r.width() - 28., 30.));
     // A child of its own: the place for the panel is already taken.
@@ -233,25 +293,42 @@ pub fn years(ui: &mut Ui, pick: &mut Option<i32>, l: &[Rep], local: &[Year], pla
     let played: u32 = pick.map_or_else(|| plays.values().sum(), |p| plays.get(&p).copied().unwrap_or(0));
     let none = || "–".to_owned();
     let (count, what) = if played > 0 { (spaced(played as i32), "Plays") } else { (s.as_ref().map_or_else(none, |s| spaced(s.count as i32)), "Local scores") };
-    let hard = s.as_ref().filter(|s| s.stars > 0.);
+    let stars = s.as_ref().filter(|s| s.stars > 0.);
+    let hard = s.as_ref().and_then(|s| s.hard.as_ref());
     let best = s.as_ref().and_then(|s| s.best.as_ref());
     let cells = [
         ("Replays", spaced(n as i32), c::text()),
         (what, count, c::text()),
         ("Accuracy", s.as_ref().map_or_else(none, |s| format!("{:.2}%", s.acc)), c::text()),
-        ("Average stars", hard.map_or_else(none, |s| format!("{:.1}★", s.stars)), hard.map_or(c::dim(), |s| star(s.stars))),
-        ("Hardest", hard.map_or_else(none, |s| format!("{:.1}★", s.hard)), hard.map_or(c::dim(), |s| star(s.hard))),
+        ("Average stars", stars.map_or_else(none, |s| format!("{:.1}★", s.stars)), stars.map_or(c::dim(), |s| star(s.stars))),
+        ("Hardest", hard.map_or_else(none, |h| format!("{:.1}★", h.0)), hard.map_or(c::dim(), |h| star(h.0))),
         ("Best play", best.map_or_else(none, |b| format!("{:.0} pp", b.0)), c::accent()),
     ];
-    let w = (r.width() - 32.) / cells.len() as f32;
+    // The last two name their map, so they are wider.
+    let w = (r.width() - 32.) / (cells.len() as f32 + 1.2);
+    let (mut hit, mut x) = (None, r.min.x + 18.);
     for (i, (name, v, col)) in cells.iter().enumerate() {
-        let x = r.min.x + 18. + w * i as f32;
+        let play = [None, None, None, None, hard, best][i].map(|p| &p.1);
+        let w = if i < 4 { w } else { w * 1.6 };
         put(ui.painter(), pos2(x, r.min.y + 54.), Align2::LEFT_TOP, v, num(25.), *col);
         ui.painter().text(pos2(x, r.min.y + 90.), Align2::LEFT_TOP, *name, FontId::proportional(13.), c::dim());
+        if let Some(q) = play {
+            let b = Rect::from_min_max(pos2(x - 8., r.min.y + 48.), pos2(x + w - 12., r.max.y - 5.));
+            let e = ui.interact(b, ui.id().with(("play", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if e.hovered() {
+                ui.painter().rect_stroke(b, 8., Stroke::new(1.2, c::accent()), egui::StrokeKind::Inside);
+            }
+            cut(ui, &q.title, FontId::proportional(13.), if e.hovered() { c::accent() } else { c::text() }, pos2(x, r.min.y + 108.), w - 24.);
+            if e.on_hover_text(format!("{} [{}]. Click to open", q.title, q.version)).clicked() {
+                hit = Some(q.clone());
+            }
+        }
+        x += w;
     }
-    let tip = best.map_or("Counted from scores saved on this computer. Maps you deleted are not counted in stars and pp.".to_owned(), |b| format!("Best play: {}. Counted from scores saved on this computer.", b.1));
-    ui.interact(Rect::from_min_max(pos2(r.min.x, top.max.y), r.max), ui.id().with("sums"), Sense::hover()).on_hover_text(tip);
+    let b = Rect::from_min_max(pos2(r.min.x, top.max.y), pos2(r.min.x + 18. + w * 4. - 10., r.max.y));
+    ui.interact(b, ui.id().with("sums"), Sense::hover()).on_hover_text("Your own scores saved on this computer. Maps you deleted are not counted in stars and pp.");
     ui.add_space(4.);
+    hit
 }
 /// Several years as one.
 fn sum<'a>(l: impl Iterator<Item = &'a Year>) -> Option<Year> {
@@ -259,16 +336,17 @@ fn sum<'a>(l: impl Iterator<Item = &'a Year>) -> Option<Year> {
     let mut rated = 0.;
     for y in l {
         let n = y.count as f32;
-        let o = out.get_or_insert(Year { year: y.year, count: 0, acc: 0., stars: 0., hard: 0., best: None });
+        let o = out.get_or_insert(Year { year: y.year, count: 0, acc: 0., stars: 0., hard: None, best: None });
         o.acc = (o.acc * o.count as f32 + y.acc * n) / (o.count as f32 + n).max(1.);
         o.count += y.count;
         if y.stars > 0. {
             o.stars = (o.stars * rated + y.stars * n) / (rated + n).max(1.);
             rated += n;
         }
-        o.hard = o.hard.max(y.hard);
-        if y.best.as_ref().is_some_and(|b| o.best.as_ref().is_none_or(|a| b.0 > a.0)) {
-            o.best = y.best.clone();
+        for (o, y) in [(&mut o.hard, &y.hard), (&mut o.best, &y.best)] {
+            if y.as_ref().is_some_and(|b| o.as_ref().is_none_or(|a| b.0 > a.0)) {
+                *o = y.clone();
+            }
         }
     }
     out
@@ -279,11 +357,12 @@ mod tests {
     use super::*;
     #[test]
     fn years_together() {
-        let y = |year, count, acc, stars, hard, best: Option<(f32, &str)>| Year { year, count, acc, stars, hard, best: best.map(|b| (b.0, b.1.to_owned())) };
+        let play = |n: &str| Play { title: n.into(), ..Default::default() };
+        let y = |year, count, acc, stars, hard: f32, best: Option<(f32, &str)>| Year { year, count, acc, stars, hard: (hard > 0.).then(|| (hard, play("h"))), best: best.map(|b| (b.0, play(b.1))) };
         assert!(sum([].iter()).is_none());
         let l = [y(2024, 10, 90., 4., 6., Some((100., "a"))), y(2025, 30, 98., 0., 0., None), y(2026, 10, 90., 6., 7., Some((200., "b")))];
         let s = sum(l.iter()).unwrap();
-        assert!(s.count == 50 && (s.acc - 94.8).abs() < 0.01 && (s.stars - 5.).abs() < 0.01 && s.hard == 7. && s.best.unwrap().1 == "b");
+        assert!(s.count == 50 && (s.acc - 94.8).abs() < 0.01 && (s.stars - 5.).abs() < 0.01 && s.hard.unwrap().0 == 7. && s.best.unwrap().1.title == "b");
     }
     #[test]
     fn names_of_days() {

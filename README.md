@@ -148,12 +148,13 @@ The code of the server is open: [server/worker.js](server/worker.js). You can al
 - **The memory of osu!**: the map, score and state of the game. The HUD only reads it and never changes it.
 - **Keys**: in Fullscreen mode, key presses of the osu! window, to notice the shortcuts. In Borderless mode, only the shortcuts and what you type into the overlay. Key presses are not saved or sent.
 - **The mouse wheel**, while the overlay is open, for mice whose wheel the game does not pass on.
+- **Whether OBS is open**: only by the name of the program. Then the overlay draws the mouse itself, because a recorder can hide it in fullscreen.
 
 ### What the HUD saves
 
 | Where | What |
 | --- | --- |
-| `%APPDATA%\osu-hud-rs` | Settings, pools, map covers, your name, rank, pp and top 100, replays from friends and logs |
+| `%APPDATA%\osu-hud-rs` | Settings, pools, map covers, your name and old names, rank, pp and top 100, replays from friends and logs |
 | `auth.bin` in the same folder | Client ID, Client Secret and sign-in keys, encrypted by Windows for your Windows user |
 | The osu! folder | Your pools in `collection.db`, with a backup before every change. Replays that you save. Maps from Trainer and Practice, as separate sets |
 | `Videos\osu! HUD` | Videos that you export |

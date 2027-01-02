@@ -77,7 +77,8 @@ LAUNCHER
   Home      your rank, pp and skills, plays close to an FC, and friends who are online
   Maps      All, Installed, Not installed. "Filters" has stars, genre and style
             The line at the bottom is the music player. Its right button opens the songs, by genre
-  Replays   your replays by year. "My mistakes" shows what goes wrong again and again
+  Replays   your replays by year, with pp. Click "Best play" to open it. "My mistakes" shows what
+            goes wrong again and again
   Friends   who is online, chat and channels (sign-in needed). A private message shows a card on the
             desktop, whether the launcher is open, minimized or in the tray. While osu! is on the
             screen there is no card: the game shows messages itself. Settings, "Chat messages"
@@ -186,6 +187,9 @@ GOOD TO KNOW
   during a map. Turn it off: Settings, "Open a map in osu!", "With a link".
   "Fullscreen" mode attaches to osu!, like the Steam overlay does. osu! has not approved this,
   so the risk is yours. "Borderless or windowed" mode does not touch the game.
+  Recording with OBS. Fullscreen: a Game Capture source with "Capture third-party overlays (such as
+  steam)" turned on. Display and Window Capture can freeze there. Borderless or windowed: a Display
+  Capture source. The HUD only looks whether OBS is open, to draw the mouse itself.
   "Start with osu!" adds a small process to Windows startup. It waits for osu! and stays in
   Task Manager until "Close everything" in the menu of the tray icon. Turn it off before you move
   or delete osu-hud.exe.

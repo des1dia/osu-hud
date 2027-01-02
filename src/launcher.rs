@@ -199,6 +199,7 @@ struct App {
     shelf: HashMap<(bool, Cat), usize>,
     own: Own,
     social: Social,
+    worth: reps::Worth,
     me: Me,
     songs_open: bool,
     /// The color that the title bar of the window has now.
@@ -311,7 +312,7 @@ pub fn run(mut open: Open) -> anyhow::Result<()> {
         player.mode(prefs.shuffle, prefs.repeat);
         audio.volume(Slot::Player, prefs.player, 0.);
         audio.volume(Slot::Preview, prefs.player, 0.);
-        let mut a = App { audio, player, prefs, songs: Default::default(), find: String::new(), scroll: true, info: None, view: None, opening: None, resume: false, rfind: String::new(), year: None, preview: None, set: Setup::new(&cc.egui_ctx), page: Page::Home, images: Images::new(Arc::new(move || c.request_repaint())), pool: vec![], hot: vec![], found: None, old: Old { key: (1, fastrand::u64(..)), asked: None, busy: false, note: None, web: vec![] }, net: mpsc::channel(), busy: false, net_error: None, range: (0., MAX_STAR), star: Stars::default(), cats: [Cat::Browse; 2], shelf: HashMap::new(), own: Own::All, social: Social::new(), me: Me::new(), songs_open: false, title: c::rail(), genres: (0, None), genre: None, auto: None, text: String::new(), rev: 0, lists: Default::default(), filters: false, mistakes: false, making: None, after: Open::Nothing, pick: (None, 0), able: HashMap::new(), styles: Styles::load(), styled: 0, ask: (String::new(), Instant::now(), true), cursor: None, jumper: { let c = cc.egui_ctx.clone(); Jumper::new(move || c.request_repaint()) }, fit: comfort(), waiting: HashSet::new(), toast: None, playing: false, checked: None, trends: Trends::new(), tour: None, at: None, filming: false, wizard: new.then_some(0), update_error: None, calls: mpsc::channel(), hidden: false, asking: None, news: None, told: String::new(), pinged: None, note: None, send: None };
+        let mut a = App { audio, player, prefs, songs: Default::default(), find: String::new(), scroll: true, info: None, view: None, opening: None, resume: false, rfind: String::new(), year: None, preview: None, set: Setup::new(&cc.egui_ctx), page: Page::Home, images: Images::new(Arc::new(move || c.request_repaint())), pool: vec![], hot: vec![], found: None, old: Old { key: (1, fastrand::u64(..)), asked: None, busy: false, note: None, web: vec![] }, net: mpsc::channel(), busy: false, net_error: None, range: (0., MAX_STAR), star: Stars::default(), cats: [Cat::Browse; 2], shelf: HashMap::new(), own: Own::All, social: Social::new(), worth: reps::Worth::new(&cc.egui_ctx), me: Me::new(), songs_open: false, title: c::rail(), genres: (0, None), genre: None, auto: None, text: String::new(), rev: 0, lists: Default::default(), filters: false, mistakes: false, making: None, after: Open::Nothing, pick: (None, 0), able: HashMap::new(), styles: Styles::load(), styled: 0, ask: (String::new(), Instant::now(), true), cursor: None, jumper: { let c = cc.egui_ctx.clone(); Jumper::new(move || c.request_repaint()) }, fit: comfort(), waiting: HashSet::new(), toast: None, playing: false, checked: None, trends: Trends::new(), tour: None, at: None, filming: false, wizard: new.then_some(0), update_error: None, calls: mpsc::channel(), hidden: false, asking: None, news: None, told: String::new(), pinged: None, note: None, send: None };
         let (tx, c) = (a.calls.0.clone(), cc.egui_ctx.clone());
         crate::share::serve();
         win::listen(Box::new(move |call| {
@@ -918,14 +919,7 @@ impl App {
         }).inner;
         let ctx = ui.ctx().clone();
         match ask {
-            Some(HomeAsk::Map { set, id, md5 }) => match self.own(set).cloned() {
-                Some(s) => self.show_info(&ctx, s, id),
-                None if self.social.online() => {
-                    self.say("Looking for the map on osu!…");
-                    self.social.lookup(&md5);
-                }
-                None => self.open(&ctx, set, id),
-            },
+            Some(HomeAsk::Map { set, id, md5 }) => self.to_map(&ctx, set, id, &md5),
             Some(HomeAsk::Refresh) => match self.osu_dir() {
                 Some(d) => self.me.load(&ctx, &d, user.as_deref()),
                 None => self.say("Set the osu! folder first"),
@@ -962,6 +956,20 @@ impl App {
             ui.painter().galley(b.min + vec2(12., 9.), g, c::red());
             low = b.min.y;
         }
+        if let Some(t) = self.set.obs_tip() {
+            let g = ui.painter().layout(t.into(), FontId::proportional(13.5), c::dim(), play.width() - 24.);
+            let b = Rect::from_min_max(pos2(play.min.x, low - g.size().y - 84.), pos2(play.max.x, low - 8.));
+            ui.painter().rect_filled(b, 8., c::panel());
+            ui.painter().text(b.min + vec2(12., 10.), Align2::LEFT_TOP, "Recording with OBS", bold(14.5), c::text());
+            let y = b.min.y + 32.;
+            let h = g.size().y;
+            ui.painter().galley(pos2(b.min.x + 12., y), g, c::dim());
+            if ui.put(Rect::from_min_size(pos2(b.min.x + 12., y + h + 8.), vec2(72., 28.)), egui::Button::new("Got it")).clicked() {
+                self.set.cfg.obs_told = true;
+                self.set.store();
+            }
+            low = b.min.y;
+        }
         let list = Rect::from_min_max(side.min + vec2(18., 20.), pos2(side.max.x - 10., low - 10.));
         let go = ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
             ui.set_clip_rect(list);
@@ -969,6 +977,17 @@ impl App {
         }).inner;
         if let Some(friends) = go {
             self.page = if friends { Page::Friends } else { Page::Settings };
+        }
+    }
+    /// The page of a map, wherever it is: here or only on osu!.
+    fn to_map(&mut self, ctx: &egui::Context, set: i32, id: i32, md5: &str) {
+        match self.own(set).cloned() {
+            Some(s) => self.show_info(ctx, s, id),
+            None if self.social.online() => {
+                self.say("Looking for the map on osu!…");
+                self.social.lookup(md5);
+            }
+            None => self.open(ctx, set, id),
         }
     }
     /// The name from the settings: of the account, or of the scores on this computer.
@@ -1946,14 +1965,25 @@ impl App {
             ui.label(RichText::new("Reading replays…").color(c::dim()));
             return;
         };
-        reps::years(ui, &mut self.year, &l, &self.set.years, &self.social.years);
+        if let Some(p) = reps::years(ui, &mut self.year, &l, &self.set.years, &self.social.years) {
+            // The replay itself, if osu! still has it. Otherwise the map.
+            let found = l.iter().find(|r| r.head.md5 == p.md5 && r.head.score as i64 == p.score as i64 && r.file.is_some()).map(|r| (r.head.path.clone(), r.file.clone()));
+            self.set.replays = Some(l);
+            return match found {
+                Some((r, m)) => self.watch(ui.ctx(), r, m),
+                None => {
+                    self.say("The replay of this play is not on this computer");
+                    self.to_map(&ui.ctx().clone(), p.set, p.id, &p.md5)
+                }
+            };
+        }
         let q = self.rfind.trim().to_lowercase();
         let list: Vec<&Rep> = l.iter().filter(|r| r.search.contains(&q) && self.year.is_none_or(|y| crate::setup::year(r.head.date) == y)).collect();
         if list.is_empty() {
             ui.label(RichText::new(if self.year.is_some() { "No replays from this year on this computer." } else if q.is_empty() { "No replays yet. osu! saves one after every map you pass." } else { "Nothing found." }).color(c::dim()));
         }
         let user = self.user();
-        let hit = reps::rows(ui, &mut self.images, &list, true, user.as_deref());
+        let hit = reps::rows(ui, &mut self.images, &mut self.worth, &list, true, user.as_deref());
         if let Some((i, RowAct::Map)) = hit
             && let Some(f) = list[i].file.clone() {
                 // Put the list back before opening the page.
@@ -1962,15 +1992,13 @@ impl App {
                 return self.show_file(&ui.ctx().clone(), &f);
             }
         if let Some((i, RowAct::Save)) = hit {
-            let osu = self.osu_dir().unwrap_or_default();
-            if list[i].head.path.starts_with(osu.join("Replays")) {
-                win::reveal(&list[i].head.path);
-            } else {
-                match crate::setup::save_replay(&osu, list[i]) {
-                    Ok(f) => self.say(format!("Saved to osu!, Replays: {}", f.file_name().unwrap_or_default().to_string_lossy())),
-                    Err(e) => self.say(format!("Could not save the replay: {e}")),
-                }
+            match crate::setup::save_replay(&self.osu_dir().unwrap_or_default(), list[i]) {
+                Ok(f) => self.say(format!("Saved to osu!, Replays: {}", f.file_name().unwrap_or_default().to_string_lossy())),
+                Err(e) => self.say(format!("Could not save the replay: {e}")),
             }
+        }
+        if let Some((i, RowAct::Show)) = hit {
+            win::reveal(&list[i].head.path);
         }
         if let Some((i, RowAct::Send)) = hit {
             let (q, ctx) = (list[i], ui.ctx().clone());
@@ -2001,7 +2029,7 @@ impl App {
             g => g == Get::Direct,
         };
         let full = self.set.lib.as_ref().is_some_and(|l| l.full.contains(&i.set.id));
-        let ask = i.show(ui, &mut self.images, st, full, self.waiting.contains(&i.set.id), direct, self.preview.as_ref().is_some_and(|p| p.0 == i.set.id), self.making.is_some(), &mut self.prefs.offset, &reps);
+        let ask = i.show(ui, &mut self.images, &mut self.worth, st, full, self.waiting.contains(&i.set.id), direct, self.preview.as_ref().is_some_and(|p| p.0 == i.set.id), self.making.is_some(), &mut self.prefs.offset, &reps);
         let (set, map) = (i.set.id, i.diff().map_or(0, |d| d.id));
         let ctx = ui.ctx().clone();
         let watch = if let Some(InfoAsk::Replay(n)) = ask { Some((reps[n].head.path.clone(), reps[n].file.clone())) } else { None };

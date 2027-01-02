@@ -113,6 +113,8 @@ pub struct User {
     pub pp: f32,
     pub rank: i32,
     pub avatar: String,
+    /// Names that this player had before.
+    pub past: Vec<String>,
 }
 /// The website has no such page.
 #[derive(Debug)]
@@ -243,7 +245,7 @@ impl Api {
     pub fn me(&mut self) -> Result<User> {
         let v = self.get("me/osu")?;
         let s = &v["statistics"];
-        Ok(User { id: v["id"].as_i64().context("player ID is missing")?, name: v["username"].as_str().unwrap_or_default().into(), supporter: v["is_supporter"].as_bool().unwrap_or(false), pp: f(&s["pp"]), rank: s["global_rank"].as_i64().unwrap_or(0) as i32, avatar: crate::social::avatar(&v["avatar_url"]) })
+        Ok(User { id: v["id"].as_i64().context("player ID is missing")?, name: v["username"].as_str().unwrap_or_default().into(), supporter: v["is_supporter"].as_bool().unwrap_or(false), pp: f(&s["pp"]), rank: s["global_rank"].as_i64().unwrap_or(0) as i32, avatar: crate::social::avatar(&v["avatar_url"]), past: v["previous_usernames"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).map(str::to_owned).collect() })
     }
     pub fn best(&mut self, user: i64) -> Result<Vec<Score>> {
         let v = self.get(&format!("users/{user}/scores/best?mode=osu&limit=100"))?;

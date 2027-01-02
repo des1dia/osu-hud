@@ -1,5 +1,24 @@
 # Changelog
 
+## 8.8.3
+
+### Fixed
+- **The mouse in the overlay no longer disappears while OBS is open** (Fullscreen mode). Some capture methods of OBS take the pointer of Windows away from a fullscreen game. While OBS is open, the overlay draws the mouse itself, so it is on the screen and in the recording.
+
+### Added
+- **Recording with OBS**: Settings says which source shows osu! together with the HUD. The launcher shows it once when OBS is open.
+
+## 8.8.2
+
+### Added
+- **pp of every replay** in the list of replays and on the page of a map. Counted in the background from the file of the map. Nothing is shown when the map is not installed, the play was not finished, or it had Relax, Autopilot or Autoplay.
+- Replays: "Hardest" and "Best play" name their map. A click opens the replay, or the map if osu! no longer has the replay.
+- Replays: a button that shows the file in its folder.
+
+### Fixed
+- **The numbers of a year count only your scores.** `scores.db` also has plays of other people, for example from replays that were opened in osu!, and their pp could become your "Best play". Your old names count as you. Nostalgia has the same fix.
+- Plays with Relax, Autopilot, Autoplay, Cinema and Target Practice are not in these numbers.
+
 ## 8.8.1
 
 ### Fixed

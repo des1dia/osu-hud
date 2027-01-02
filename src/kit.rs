@@ -5,7 +5,7 @@ use crate::{
     theme::*,
     ui::cut,
 };
-use egui::{Align2, Color32, CursorIcon, FontId, Margin, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, CursorIcon, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use std::path::PathBuf;
 
 /// Room for the buttons at the bottom of a panel.
@@ -344,4 +344,43 @@ pub fn flip(ui: &mut Ui, name: &str, hint: &str, on: &mut bool) -> bool {
     }
     *on ^= hit;
     hit
+}
+
+/// A mouse pointer that is a part of the picture. Some programs that record the screen take the pointer of Windows away
+/// from a fullscreen game, and then the player does not see it either.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn mouse(ctx: &egui::Context) {
+    use CursorIcon as I;
+    let Some(o) = ctx.pointer_latest_pos() else { return };
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::new("mouse")));
+    let line = |l: &[(f32, f32)]| {
+        let l: Vec<Pos2> = l.iter().map(|q| o + vec2(q.0, q.1)).collect();
+        p.add(egui::Shape::line(l.clone(), Stroke::new(4., Color32::BLACK)));
+        p.add(egui::Shape::line(l, Stroke::new(1.8, Color32::WHITE)));
+    };
+    let turn = match ctx.output(|o| o.cursor_icon) {
+        I::Text => return line(&[(-3., -8.), (0., -7.), (3., -8.), (0., -7.), (0., 7.), (-3., 8.), (0., 7.), (3., 8.)]),
+        I::ResizeHorizontal | I::ResizeColumn => 0f32,
+        I::ResizeNwSe => 45.,
+        I::ResizeVertical | I::ResizeRow => 90.,
+        I::ResizeNeSw => 135.,
+        _ => {
+            // The arrow is not convex: its body and its tail are separate shapes on one dark edge.
+            let parts = [&[(3.3, 11.4), (6.1, 18.2), (8.6, 17.1), (5.8, 10.6)], &[(0., 0.), (0., 15.5), (4.4, 11.3), (11., 11.3)]];
+            for (fill, edge) in [(Color32::BLACK, 2.6), (Color32::WHITE, 0.)] {
+                for l in parts {
+                    p.add(egui::Shape::convex_polygon(l.iter().map(|q| o + vec2(q.0, q.1)).collect(), fill, Stroke::new(edge, fill)));
+                }
+            }
+            return;
+        }
+    };
+    let rot = egui::emath::Rot2::from_angle(turn.to_radians());
+    for (w, fill) in [(5f32, Color32::BLACK), (2., Color32::WHITE)] {
+        p.line_segment([o + rot * vec2(-6., 0.), o + rot * vec2(6., 0.)], Stroke::new(w, fill));
+        for s in [-1., 1.] {
+            let head = [(11. * s, 0.), (5. * s, -4.5), (5. * s, 4.5)].map(|q| o + rot * vec2(q.0, q.1)).to_vec();
+            p.add(egui::Shape::convex_polygon(head, fill, Stroke::new((w - 2.) * 0.8, fill)));
+        }
+    }
 }
