@@ -4,6 +4,8 @@ An overlay and a launcher for **osu!stable** on Windows, written in Rust. pp cou
 
 **[Download the latest version](../../releases/latest)** and take `osu-HUD.zip`. "Source code" is not the program.
 
+**[Website](https://des1dia.github.io/osu-hud/)**: try the overlay in the browser.
+
 ![The overlay: skills, session, map picks and the pp counter](docs/overlay.png)
 
 ## Overlay: Shift + Tab in the game
